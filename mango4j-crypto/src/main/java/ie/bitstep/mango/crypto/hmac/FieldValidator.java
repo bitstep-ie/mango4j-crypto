@@ -34,7 +34,7 @@ public final class FieldValidator {
 			throw new NonTransientCryptoException(format("%s has a field named %s marked with @%s but it is of type of %s. " +
 							"HMAC fields can only be of type %s",
 					annotatedEntityClass.getSimpleName(), hmacSourceField.getName(), Hmac.class.getSimpleName(), hmacSourceField.getType(), String.class.getSimpleName()));
-		} else if (hmacSourceField.isAnnotationPresent(UniqueGroup.class)
+		} else if (hmacSourceField.getAnnotationsByType(UniqueGroup.class).length > 0
 				&& Arrays.stream(hmacSourceField.getDeclaredAnnotation(Hmac.class).purposes()).noneMatch(purposes -> purposes == Hmac.Purposes.UNIQUE)) {
 			throw new NonTransientCryptoException(format("%s has a HMAC field named %s marked with @%s with but it does not have a purpose of %s",
 					annotatedEntityClass.getSimpleName(), hmacSourceField.getName(), UniqueGroup.class.getSimpleName(), Hmac.Purposes.UNIQUE));

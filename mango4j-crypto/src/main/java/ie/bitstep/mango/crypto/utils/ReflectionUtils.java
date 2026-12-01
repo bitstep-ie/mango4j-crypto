@@ -34,7 +34,7 @@ public final class ReflectionUtils {
 	}
 
 	/**
-	 * Returns all fields annotated with the supplied annotation.
+	 * Returns all fields annotated with the supplied annotation, including repeatable annotations.
 	 *
 	 * @param clazz the class to inspect
 	 * @param annotation the annotation type
@@ -44,7 +44,7 @@ public final class ReflectionUtils {
 		List<Field> fields = new ArrayList<>();
 		for (Class<?> currentClass = clazz; currentClass != null; currentClass = currentClass.getSuperclass()) {
 			for (Field field : currentClass.getDeclaredFields()) {
-				if (field.isAnnotationPresent(annotation)) {
+				if (field.getAnnotationsByType(annotation).length > 0) {
 					fields.add(field);
 				}
 			}
