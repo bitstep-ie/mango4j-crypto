@@ -2,6 +2,7 @@ package ie.bitstep.mango.crypto.hmac;
 
 import ie.bitstep.mango.crypto.HmacStrategyHelper;
 import ie.bitstep.mango.crypto.annotations.Hmac;
+import ie.bitstep.mango.crypto.annotations.UniqueGroup;
 import ie.bitstep.mango.crypto.core.domain.CryptoKey;
 import ie.bitstep.mango.crypto.core.domain.HmacHolder;
 import ie.bitstep.mango.crypto.core.encryption.EncryptionService;
@@ -9,6 +10,8 @@ import ie.bitstep.mango.crypto.core.exceptions.NoHmacKeysFoundException;
 import ie.bitstep.mango.crypto.core.exceptions.NonTransientCryptoException;
 import ie.bitstep.mango.crypto.core.providers.CryptoKeyProvider;
 import ie.bitstep.mango.crypto.domain.CryptoShieldHmacHolder;
+import ie.bitstep.mango.crypto.domain.Lookup;
+import ie.bitstep.mango.crypto.domain.Unique;
 import ie.bitstep.mango.crypto.exceptions.HmacTokenizerInstantiationException;
 import ie.bitstep.mango.crypto.exceptions.InvalidUniqueGroupDefinition;
 import ie.bitstep.mango.crypto.exceptions.NoHmacFieldsFoundException;
@@ -35,6 +38,7 @@ import ie.bitstep.mango.crypto.testdata.entities.hmacstrategies.list.TestAnnotat
 import ie.bitstep.mango.crypto.testdata.implementations.tokenizers.TestHmacTokenizer;
 import ie.bitstep.mango.crypto.tokenizers.HmacTokenizer;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -1327,5 +1331,160 @@ class ListHmacFieldStrategyTest {
 		assertThatThrownBy(() -> new ListHmacFieldStrategy(TestAnnotatedEntityForListHmacFieldStrategyWithUniqueGroupWithInvalidOrdering.class, mockStrategyHmacHelper))
 				.isInstanceOf(InvalidUniqueGroupDefinition.class)
 				.hasMessage("The fields in the unique group 'test-group-1' have invalid orderings");
+	}
+
+	@Nested
+	class RepeatableUniqueGroups {
+
+		@Test
+		void hmacUsesEachGroupsOrderAndOptionalSetting() {
+			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
+			entity.secret = "secret";
+			entity.plain = "plain";
+
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).containsExactlyInAnyOrder(
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretplain", "first"),
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "plainsecret", "second"));
+			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secret", "secret"));
+
+			entity.secret = null;
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "nullplain", "first"));
+			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, null, "secret"));
+
+			entity.secret = "secret";
+			entity.plain = null;
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretnull", "first"));
+		}
+
+		@Test
+		void plaintextFieldsRequireAnHmacFieldInEveryGroup() {
+			assertThatThrownBy(() -> new ListHmacFieldStrategy(PlaintextOnlyGroupEntity.class, mockStrategyHmacHelper))
+					.isInstanceOf(InvalidUniqueGroupDefinition.class);
+		}
+
+		@Test
+		void validatesEachGroupsOrdering() {
+			assertThatThrownBy(() -> new ListHmacFieldStrategy(InvalidRepeatedGroupOrderEntity.class, mockStrategyHmacHelper))
+					.isInstanceOf(InvalidUniqueGroupDefinition.class);
+		}
+
+		@Test
+		void hmacGroupFieldsRequireUniquePurpose() {
+			assertThatThrownBy(() -> new ListHmacFieldStrategy(RepeatedGroupsWithoutUniquePurpose.class, mockStrategyHmacHelper))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasMessageContaining("does not have a purpose of UNIQUE");
+		}
+
+		@Test
+		void rekeyUsesRepeatedGroups() {
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
+			entity.secret = "secret";
+			entity.plain = "plain";
+
+			new RekeyListHmacFieldStrategy(listHmacFieldStrategy, TEST_CRYPTO_KEY).hmac(entity);
+
+			assertThat(entity.getUniqueValues()).containsExactlyInAnyOrder(
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretplain", "first"),
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "plainsecret", "second"));
+			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secret", "secret"));
+			then(mockCryptoKeyProvider).shouldHaveNoInteractions();
+		}
+	}
+
+	private static class RepeatedGroupsEntity implements Unique, Lookup {
+		@Hmac(purposes = {Hmac.Purposes.UNIQUE, Hmac.Purposes.LOOKUP})
+		@UniqueGroup(name = "first", order = 1)
+		@UniqueGroup(name = "second", order = 2, isOptional = true)
+		private transient String secret;
+
+		@UniqueGroup(name = "first", order = 2)
+		@UniqueGroup(name = "second", order = 1, isOptional = true)
+		private String plain;
+
+		private List<CryptoShieldHmacHolder> uniqueValues;
+		private List<CryptoShieldHmacHolder> lookups;
+
+		@Override
+		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+			this.uniqueValues = List.copyOf(uniqueValues);
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getUniqueValues() {
+			return uniqueValues;
+		}
+
+		@Override
+		public void setLookups(Collection<CryptoShieldHmacHolder> lookups) {
+			this.lookups = List.copyOf(lookups);
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getLookups() {
+			return lookups;
+		}
+	}
+
+	private static class InvalidRepeatedGroupOrderEntity implements Unique {
+		@Hmac(purposes = Hmac.Purposes.UNIQUE)
+		@UniqueGroup(name = "first", order = 1)
+		@UniqueGroup(name = "second", order = 3)
+		private transient String secret;
+
+		@Override
+		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getUniqueValues() {
+			return List.of();
+		}
+	}
+
+	private static class PlaintextOnlyGroupEntity implements Unique {
+		@Hmac(purposes = Hmac.Purposes.UNIQUE)
+		@UniqueGroup(name = "first", order = 1)
+		private transient String secret;
+
+		@UniqueGroup(name = "first", order = 2)
+		@UniqueGroup(name = "no-hmac", order = 1)
+		private String plain;
+
+		@Override
+		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getUniqueValues() {
+			return List.of();
+		}
+	}
+
+	private static class RepeatedGroupsWithoutUniquePurpose implements Lookup {
+		@Hmac
+		@UniqueGroup(name = "first", order = 1)
+		@UniqueGroup(name = "second", order = 1)
+		private transient String secret;
+
+		@Override
+		public void setLookups(Collection<CryptoShieldHmacHolder> lookups) {
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getLookups() {
+			return List.of();
+		}
 	}
 }

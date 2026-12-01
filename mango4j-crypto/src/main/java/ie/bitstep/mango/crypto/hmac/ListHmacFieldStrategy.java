@@ -222,7 +222,7 @@ public class ListHmacFieldStrategy implements HmacStrategy {
 	private void populateHmacFields(Class<?> annotatedEntityClass, List<Field> hmacSourceFields) {
 		for (Field hmacSourceField : hmacSourceFields) {
 			validateSourceHmacField(hmacSourceField, annotatedEntityClass);
-			if (hmacSourceField.isAnnotationPresent(UniqueGroup.class)) {
+			if (hmacSourceField.getAnnotationsByType(UniqueGroup.class).length > 0) {
 				entityUniqueGroups.add(hmacSourceField);
 				if (Arrays.stream(hmacSourceField.getAnnotation(Hmac.class).purposes()).anyMatch(purposes -> purposes == Hmac.Purposes.LOOKUP)) {
 					// once a unique HMAC belongs to a UniqueGroup it only has a standalone HMAC calculation if it's
@@ -256,7 +256,8 @@ public class ListHmacFieldStrategy implements HmacStrategy {
 				.collect(Collectors.toSet());
 		if (!nonHmacUniqueGroupFields.isEmpty()) {
 			if (!entityUniqueGroups.getGroups().keySet().containsAll(nonHmacUniqueGroupFields.stream()
-					.map(field -> field.getAnnotation(UniqueGroup.class).name())
+					.flatMap(field -> Arrays.stream(field.getAnnotationsByType(UniqueGroup.class)))
+					.map(UniqueGroup::name)
 					.collect(Collectors.toSet()))) {
 				throw new InvalidUniqueGroupDefinition(String.format("There are fields marked with %s which only have plain text fields in the group " +
 								"but no corresponding HMAC field as part of the group. " +
