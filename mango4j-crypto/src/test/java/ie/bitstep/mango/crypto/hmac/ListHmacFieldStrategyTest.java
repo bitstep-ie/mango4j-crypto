@@ -1445,6 +1445,7 @@ class ListHmacFieldStrategyTest {
 
 		@Override
 		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+			// Implementation not needed for test class
 		}
 
 		@Override
@@ -1464,6 +1465,7 @@ class ListHmacFieldStrategyTest {
 
 		@Override
 		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+			// Implementation not needed for test class
 		}
 
 		@Override
@@ -1480,6 +1482,7 @@ class ListHmacFieldStrategyTest {
 
 		@Override
 		public void setLookups(Collection<CryptoShieldHmacHolder> lookups) {
+			// Implementation not needed for test class
 		}
 
 		@Override
