@@ -16,6 +16,9 @@ class UniqueGroupTest {
 	@UniqueGroup(name = TEST_GROUP_NAME, order = TEST_GROUP_ORDER)
 	private String someTestFieldWithUniqueGroupAnnotation;
 
+	@UniqueGroup(name = TEST_GROUP_NAME, order = TEST_GROUP_ORDER)
+	private String anotherTestFieldWithTheSameUniqueGroupOrder;
+
 	private Field fieldWithUniqueGroupAnnotation;
 	private ie.bitstep.mango.crypto.hmac.UniqueGroup uniqueGroup;
 
@@ -43,5 +46,16 @@ class UniqueGroupTest {
 								&& uniqueGroupWrapper.uniqueGroup().order() == 1 && !uniqueGroupWrapper.uniqueGroup().isOptional());
 		assertThat(uniqueGroup.getAllFields()).hasSize(1)
 				.anyMatch(field -> field.equals(fieldWithUniqueGroupAnnotation));
+	}
+
+	@Test
+	void duplicateOrdersDoNotCollapseDistinctFields() throws NoSuchFieldException {
+		Field anotherField = UniqueGroupTest.class.getDeclaredField("anotherTestFieldWithTheSameUniqueGroupOrder");
+
+		uniqueGroup.add(fieldWithUniqueGroupAnnotation, fieldWithUniqueGroupAnnotation.getAnnotation(UniqueGroup.class));
+		uniqueGroup.add(anotherField, anotherField.getAnnotation(UniqueGroup.class));
+
+		assertThat(uniqueGroup.getUniqueGroupWrappers()).hasSize(2);
+		assertThat(uniqueGroup.getAllFields()).hasSize(2);
 	}
 }
