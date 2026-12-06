@@ -33,8 +33,8 @@ class UniqueGroupMemberTest {
 		UniqueGroupMember first = member(ParentFields.class, "zulu");
 		UniqueGroupMember second = member(ParentFields.class, "alpha");
 
-		assertThat(first.compareTo(second)).isNegative();
-		assertThat(second.compareTo(first)).isPositive();
+		assertThat(first).isLessThan(second);
+		assertThat(second).isGreaterThan(first);
 	}
 
 	@Test
@@ -44,10 +44,10 @@ class UniqueGroupMemberTest {
 		UniqueGroupMember parentShared = member(ParentFields.class, "shared");
 		UniqueGroupMember childShared = member(ChildFields.class, "shared");
 
-		assertThat(parent.compareTo(child)).isPositive();
-		assertThat(child.compareTo(parent)).isNegative();
-		assertThat(parentShared.compareTo(childShared)).isPositive();
-		assertThat(childShared.compareTo(parentShared)).isNegative();
+		assertThat(parent).isGreaterThan(child);
+		assertThat(child).isLessThan(parent);
+		assertThat(parentShared).isGreaterThan(childShared);
+		assertThat(childShared).isLessThan(parentShared);
 	}
 
 	@Test
@@ -55,9 +55,9 @@ class UniqueGroupMemberTest {
 		UniqueGroupMember first = member(ParentFields.class, "beta");
 		UniqueGroupMember second = member(ParentFields.class, "zulu");
 
-		assertThat(first.compareTo(second)).isNegative();
-		assertThat(second.compareTo(first)).isPositive();
-		assertThat(first.compareTo(member(ParentFields.class, "beta"))).isZero();
+		assertThat(first).isLessThan(second);
+		assertThat(second).isGreaterThan(first);
+		assertThat(first).isEqualByComparingTo(member(ParentFields.class, "beta"));
 	}
 
 	private static UniqueGroupMember member(Class<?> declaringClass, String fieldName) throws NoSuchFieldException {
