@@ -2,6 +2,7 @@ package ie.bitstep.mango.crypto.utils;
 
 import ie.bitstep.mango.crypto.annotations.Encrypt;
 import ie.bitstep.mango.crypto.annotations.Hmac;
+import ie.bitstep.mango.crypto.annotations.UniqueGroup;
 import ie.bitstep.mango.crypto.core.exceptions.NonTransientCryptoException;
 import org.junit.jupiter.api.Test;
 
@@ -74,5 +75,23 @@ class ReflectionUtilsTest {
 				.contains(TestClass.class.getDeclaredField("field1"))
 				.contains(TestClass.class.getDeclaredField("field2"))
 				.doesNotContain(TestClass.class.getDeclaredField("field3"));
+	}
+
+	@Test
+	void getFieldsByRepeatableAnnotationIncludesInheritedFields() throws NoSuchFieldException {
+		assertThat(ReflectionUtils.getFieldsByAnnotation(RepeatedGroupsChild.class, UniqueGroup.class))
+				.containsExactlyInAnyOrder(RepeatedGroupsChild.class.getDeclaredField("single"),
+						RepeatedGroupsParent.class.getDeclaredField("repeated"));
+	}
+
+	private static class RepeatedGroupsParent {
+		@UniqueGroup(name = "first", order = 1)
+		@UniqueGroup(name = "second", order = 2)
+		private String repeated;
+	}
+
+	private static class RepeatedGroupsChild extends RepeatedGroupsParent {
+		@UniqueGroup(name = "first", order = 2)
+		private String single;
 	}
 }

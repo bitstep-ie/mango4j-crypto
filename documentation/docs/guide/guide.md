@@ -628,9 +628,11 @@ is the most powerful of the 3 core HMAC strategies.
 One extra challenge when using the List HMAC strategy is that if you have a requirement of needing to create a compound 
 unique constraint on a group of fields that include a HMAC field then this cannot be done the normal way. You can 
 create these types of constraints using the 
-[@UniqueGroup](https://github.com/bitstep-ie/mango4j-crypto/blob/main/mango4j-crypto/src/main/java/ie/bitstep/mango/crypto/hmac/UniqueGroup.java) 
+[@UniqueGroup](https://github.com/bitstep-ie/mango4j-crypto/blob/main/mango4j-crypto/src/main/java/ie/bitstep/mango/crypto/annotations/UniqueGroup.java)
 annotation.  You can place this annotation on each field marked with @Hmac and give them all the same name and a unique 
 order number (which you must never change!) and the library will calculate a single unique HMAC for them all.
+You can repeat `@UniqueGroup` on a field to include it in multiple groups, specifying its order and optionality
+separately for each group.
 
 > NOTE: Mixing HMAC and cleartext fields in a unique group is fine. But at least one field in the group must be marked 
 > with @Hmac otherwise the library will throw an error on startup.

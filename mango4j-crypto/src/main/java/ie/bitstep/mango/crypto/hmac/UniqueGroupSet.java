@@ -45,7 +45,7 @@ class UniqueGroupSet {
 	void add(Field field) {
 		ie.bitstep.mango.crypto.annotations.UniqueGroup[] uniqueUniqueGroups = getUniqueGroup(field);
 		for (ie.bitstep.mango.crypto.annotations.UniqueGroup uniqueGroup : uniqueUniqueGroups) {
-			groups.computeIfAbsent(uniqueGroup.name(), key -> new UniqueGroup()).add(field);
+			groups.computeIfAbsent(uniqueGroup.name(), key -> new UniqueGroup()).add(field, uniqueGroup);
 		}
 		fields.add(field);
 	}
