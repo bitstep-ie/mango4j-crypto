@@ -1379,6 +1379,13 @@ class ListHmacFieldStrategyTest {
 		}
 
 		@Test
+		void rejectsDuplicateGroupMemberOrdering() {
+			assertThatThrownBy(() -> new ListHmacFieldStrategy(DuplicateGroupMemberOrderEntity.class, mockStrategyHmacHelper))
+					.isInstanceOf(InvalidUniqueGroupDefinition.class)
+					.hasMessage("The fields in the unique group 'duplicate-order' have invalid orderings");
+		}
+
+		@Test
 		void hmacGroupFieldsRequireUniquePurpose() {
 			assertThatThrownBy(() -> new ListHmacFieldStrategy(RepeatedGroupsWithoutUniquePurpose.class, mockStrategyHmacHelper))
 					.isInstanceOf(NonTransientCryptoException.class)
@@ -1442,6 +1449,25 @@ class ListHmacFieldStrategyTest {
 		@UniqueGroup(name = "first", order = 1)
 		@UniqueGroup(name = "second", order = 3)
 		private transient String secret;
+
+		@Override
+		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
+			// Implementation not needed for test class
+		}
+
+		@Override
+		public List<CryptoShieldHmacHolder> getUniqueValues() {
+			return List.of();
+		}
+	}
+
+	private static class DuplicateGroupMemberOrderEntity implements Unique {
+		@Hmac(purposes = Hmac.Purposes.UNIQUE)
+		@UniqueGroup(name = "duplicate-order", order = 1)
+		private transient String secret;
+
+		@UniqueGroup(name = "duplicate-order", order = 1)
+		private String plain;
 
 		@Override
 		public void setUniqueValues(Collection<CryptoShieldHmacHolder> uniqueValues) {
