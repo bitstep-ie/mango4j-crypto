@@ -282,19 +282,28 @@ class RekeySchedulerTest {
 	}
 
 	@Test
-	void listStrategyKeyOffUsesOldestNonKeyOffTarget() {
+	void listStrategyKeyOffUsesLatestActiveTarget() {
 		CryptoKey old = key("old", NOW.minusSeconds(40), null, KEY_OFF);
 		CryptoKey middle = key("middle", NOW.minusSeconds(30), null, null);
 		CryptoKey latest = key("latest", NOW.minusSeconds(20), null, null);
-		Harness harness = new Harness(List.of(latest, old, middle));
+		CryptoKey future = key("future", NOW.minusSeconds(10), NOW.plusSeconds(1), null);
+		Harness harness = new Harness(List.of(latest, future, old, middle));
+		TestEntity entity = new TestEntity();
 		when(harness.manager.getHmacStrategy(TestEntity.class)).thenReturn(Optional.of(mock(ListHmacFieldStrategy.class)));
+		doReturn(List.of(entity), List.of()).when(harness.service).findRecordsNotUsingCryptoKey(latest);
 		try (MockedConstruction<RekeyCryptoShield> construction = mockConstruction(RekeyCryptoShield.class,
-				(mock, context) -> assertThat(context.arguments().get(2)).isEqualTo(middle))) {
+				(mock, context) -> assertThat(context.arguments().get(2)).isEqualTo(latest))) {
 			harness.run();
 			assertThat(construction.constructed()).hasSize(1);
+			verify(construction.constructed().get(0)).decrypt(entity);
+			verify(construction.constructed().get(0)).encrypt(entity);
 		}
-		verify(harness.service).findRecordsNotUsingCryptoKey(middle);
+		verify(harness.service, times(2)).findRecordsNotUsingCryptoKey(latest);
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(middle);
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(future);
+		verify(harness.service).save(List.of(entity));
 		verify(harness.keyManager).markKeyForDeletion(old);
+		verify(harness.keyManager, never()).markKeyForDeletion(future);
 	}
 
 	@Test

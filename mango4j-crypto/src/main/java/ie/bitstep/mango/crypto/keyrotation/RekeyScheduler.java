@@ -18,7 +18,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -388,15 +387,11 @@ public class RekeyScheduler {
 					latestHmacKey));
 		} else if (ListHmacFieldStrategy.class.isAssignableFrom(hmacStrategy.get().getClass())) {
 			if (keyThatTriggeredTheRekey.getRekeyMode() == KEY_OFF) {
-				// For KEY_OFF with ListHmacFieldStrategy, we 'drag' the most recent non-key-off HMAC key back in time to HMAC the keyed off records,
-				// instead of keying them onto the latest HMAC key. We don't simply key these records onto the latest key as that might not guarantee any
-				// unique contraint enforcement. This needs to be investigated further to see if we can just key onto the latest key
-				CryptoKey mostRecentNonKeyOffHmacKey = getMostRecentNonKeyOffHmacKey(tenantHmacKeysSortedByDateDescending);
-				rekeyServiceTaskHolders.add(new RekeyServiceTaskHolder(keyOnRecordSupplier(mostRecentNonKeyOffHmacKey),
+				rekeyServiceTaskHolders.add(new RekeyServiceTaskHolder(keyOnRecordSupplier(latestHmacKey),
 						rekeyService,
 						keyThatTriggeredTheRekey,
 						null,
-						mostRecentNonKeyOffHmacKey));
+						latestHmacKey));
 			} else if (keyThatTriggeredTheRekey.getRekeyMode() == KEY_ON) {
 				rekeyServiceTaskHolders.add(new RekeyServiceTaskHolder(keyOnRecordSupplier(keyThatTriggeredTheRekey),
 						rekeyService,
@@ -406,18 +401,6 @@ public class RekeyScheduler {
 			}
 		}
 		return rekeyServiceTaskHolders;
-	}
-
-	private static CryptoKey getMostRecentNonKeyOffHmacKey(List<CryptoKey> tenantHmacKeysSortedByDateDescending) {
-		ListIterator<CryptoKey> listIterator = tenantHmacKeysSortedByDateDescending.listIterator(tenantHmacKeysSortedByDateDescending.size());
-		while (listIterator.hasPrevious()) {
-			CryptoKey cryptoKey = listIterator.previous();
-			if (cryptoKey.getRekeyMode() != KEY_OFF) {
-				return cryptoKey;
-			}
-		}
-		// shouldn't be possible to get here
-		throw new NonTransientCryptoException("There were no keys to key onto!");
 	}
 
 	private static Function<RekeyService<?>, List<?>> keyOnRecordSupplier(CryptoKey cryptoKey) {
