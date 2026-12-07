@@ -295,6 +295,13 @@ For single-HMAC rekeys, the scheduler's selected tenant key is used directly rat
 the background thread's provider context. When all single-HMAC source fields are null or empty, their HMAC values are
 cleared and the selected key ID is still written so the record can be recognised as processed.
 
+For list-HMAC `KEY_OFF` jobs, the scheduler finds records containing HMACs using the deprecated HMAC key and replaces their HMAC
+lists with values calculated using the latest HMAC key. Normal writes continue to calculate HMACs using all current keys. The
+[appendix](../general/appendixes.md#b-possible-re-keying-process-when-using-list-hmac-strategy-when-the-application-need-to-delete-a-specific-hmac-key)
+describes an alternative manual process that uses the next key after the deprecated key instead. This was documented because 
+it enforces the concept of all records having at least one HMAC key in common, but it has since been deemed unnecessary and this approach 
+is likely to be discarded by the Mango4J team as we can no longer see any advantage in it.
+
 
 ## Encryption Service Delegates
 In mango4j-crypto all the code for cryptographic operations is hidden behind an abstraction we refer to as the '
