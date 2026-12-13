@@ -33,8 +33,7 @@ final class CompoundUniqueValueCalculator {
 				if (i + 1 >= value.length() || !Character.isLowSurrogate(value.charAt(i + 1))) {
 					throw new IllegalArgumentException("Compound unique values must not contain unpaired UTF-16 surrogates");
 				}
-				i++;
-			} else if (Character.isLowSurrogate(character)) {
+			} else if (Character.isLowSurrogate(character) && (i == 0 || !Character.isHighSurrogate(value.charAt(i - 1)))) {
 				throw new IllegalArgumentException("Compound unique values must not contain unpaired UTF-16 surrogates");
 			}
 		}

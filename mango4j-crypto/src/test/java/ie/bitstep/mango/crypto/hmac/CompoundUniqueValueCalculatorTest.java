@@ -1,6 +1,8 @@
 package ie.bitstep.mango.crypto.hmac;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.List;
@@ -29,12 +31,18 @@ class CompoundUniqueValueCalculatorTest {
 				.isEqualTo("3:a,b3:c:d2:122:\uD83D\uDE00");
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {"\uD800", "\uDC00", "\uD800a", "a\uDC00", "\uD800\uD800\uDC00", "\uD800\uDC00\uDC00"})
+	void rejectsUnpairedSurrogatesBeforeUtf8EncodingCanReplaceThem(String value) {
+		List<String> values = List.of(value);
+		assertThatThrownBy(() -> CompoundUniqueValueCalculator.calculate(values))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Compound unique values must not contain unpaired UTF-16 surrogates");
+	}
+
 	@Test
-	void rejectsUnpairedSurrogatesBeforeUtf8EncodingCanReplaceThem() {
-		for (String value : List.of("\uD800", "\uDC00", "\uD800a")) {
-			assertThatThrownBy(() -> CompoundUniqueValueCalculator.calculate(List.of(value)))
-					.isInstanceOf(IllegalArgumentException.class)
-					.hasMessage("Compound unique values must not contain unpaired UTF-16 surrogates");
-		}
+	void acceptsAdjacentSurrogatePairs() {
+		assertThat(CompoundUniqueValueCalculator.calculate(List.of("\uD83D\uDE00\uD83D\uDE00")))
+				.isEqualTo("4:\uD83D\uDE00\uD83D\uDE00");
 	}
 }
