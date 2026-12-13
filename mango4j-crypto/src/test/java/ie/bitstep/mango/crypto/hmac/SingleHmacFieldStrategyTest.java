@@ -202,9 +202,10 @@ class SingleHmacFieldStrategyTest {
 	}
 
 	@Test
-	void hmacAllEmptyValuesUpdatesKeyMarker() {
+	void hmacEmptyValueIsPassedToDelegate() {
 		given(mockHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
 		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(testCryptoKey));
+		given(mockHmacHelper.encryptionService()).willReturn(mockEncryptionService);
 		testEntity.setPan(null);
 		testEntity.setUserName("");
 		testEntity.setPanHmac("stale-pan");
@@ -214,9 +215,14 @@ class SingleHmacFieldStrategyTest {
 		singleHmacFieldStrategy.hmac(testEntity);
 
 		assertThat(testEntity.getPanHmac()).isNull();
-		assertThat(testEntity.getUserNameHmac()).isNull();
+		assertThat(testEntity.getUserNameHmac()).isEmpty();
 		assertThat(testEntity.getHmacKeyId()).isEqualTo(testCryptoKey.getId());
-		then(mockEncryptionService).shouldHaveNoInteractions();
+		then(mockEncryptionService).should().hmac(hmacHolderArgumentCaptor.capture());
+		assertThat(hmacHolderArgumentCaptor.getValue()).singleElement().satisfies(holder -> {
+			assertThat(holder.getValue()).isEmpty();
+			assertThat(holder.getCryptoKey()).isEqualTo(testCryptoKey);
+			assertThat(holder.getHmacAlias()).isEqualTo(TEST_USER_NAME_FIELD_NAME);
+		});
 	}
 
 	@Test

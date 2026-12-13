@@ -10,10 +10,25 @@ The List HMAC strategy has just 2 fairly elegant concepts:
 2. For all write operations write the entire list of generated HMACs into your DB.
 
 For normal writes, the generated lookup and unique-value lists replace the existing lists completely. A holder is
-generated for each applicable source and each current HMAC key. Null or empty lookup and mandatory standalone unique
-values produce null-valued holders without calculating an HMAC. An optional standalone unique value that is null or
-empty is omitted from the unique-value list; if the same field is also a lookup, its null lookup holder remains.
+generated for each applicable source and each current HMAC key. Null lookup and mandatory standalone unique values
+produce null-valued holders without calculating an HMAC. Empty strings are passed to the HMAC delegate for lookup
+and mandatory standalone unique values. An optional standalone unique value that is null or empty is omitted from
+the unique-value list; if the same field is also a lookup, its lookup holder is still generated.
 Likewise, a compound unique group is omitted when an optional group member is null or empty.
+
+For a compound unique group, values are encoded in group order before calculating the HMAC. Each non-null value is
+prefixed by its length in Java UTF-16 code units and a colon; null is encoded as `-1:`. Components are concatenated,
+so `("ab", "c")` becomes `2:ab1:c` and `(null, "")` becomes `-1:0:`. Commas and colons inside values remain
+part of the value. Required empty values are distinct from null values.
+Values containing unpaired UTF-16 surrogates are rejected, as UTF-8 conversion could otherwise replace different
+invalid sequences with the same bytes.
+
+**Note:** This encoding changes existing compound unique HMACs from version 1.0.0. Applications with persisted values must recalculate them before
+relying on compound uniqueness; mixed old and new values cannot reliably enforce the same constraint.
+Standalone empty values also now generate HMACs rather than null markers. Applications must update existing records
+and coordinate writers and queries when adopting this behavior.
+HMAC delegates may impose their own input restrictions: AWS KMS `GenerateMac`, for example, requires at least one
+message byte and rejects an empty string. Applications using that delegate must avoid empty standalone HMAC inputs.
 
 Part 2 is the tricky bit because when you use an SQL DB, it forces you into a particular entity design. If you take our
 previous examples where we HMAC the username. This would

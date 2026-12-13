@@ -23,12 +23,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.lang.reflect.Field;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -232,7 +234,7 @@ class DoubleHmacFieldStrategyTest {
 		DoubleHmacFieldStrategyDelegate delegate = mock(DoubleHmacFieldStrategyDelegate.class);
 		given(delegate.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
 		testEntity.setPan(null);
-		testEntity.setUserName("");
+		testEntity.setUserName(null);
 		testEntity.setPanHmac1("stale");
 		testEntity.setPanHmac2("stale");
 
@@ -277,7 +279,7 @@ class DoubleHmacFieldStrategyTest {
 		given(oldCryptoKey.getId()).willReturn("old");
 		given(newCryptoKey.getId()).willReturn("new");
 		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(oldCryptoKey, newCryptoKey));
-		testEntity.setPan("");
+		testEntity.setPan(null);
 		testEntity.setPanHmac1("stale");
 		testEntity.setPanHmac2("stale");
 		willAnswer(invocation -> {
@@ -346,7 +348,7 @@ class DoubleHmacFieldStrategyTest {
 	}
 
 	@ParameterizedTest
-	@NullAndEmptySource
+	@NullSource
 	void allEmptyValuesSetBothKeyIdsForSingleKey(String value) {
 		given(mockHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
 		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
@@ -371,7 +373,7 @@ class DoubleHmacFieldStrategyTest {
 	}
 
 	@ParameterizedTest
-	@NullAndEmptySource
+	@NullSource
 	void allEmptyValuesSetOldAndNewKeyIds(String value) {
 		given(mockHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
 		given(oldCryptoKey.getCreatedDate()).willReturn(Instant.ofEpochSecond(1));
@@ -396,7 +398,7 @@ class DoubleHmacFieldStrategyTest {
 	}
 
 	@ParameterizedTest
-	@NullAndEmptySource
+	@NullSource
 	void rekeyAllEmptyValuesUpdatesOnlyNewKeyId(String value) {
 		testEntity.setPan(value);
 		testEntity.setUserName(value);
@@ -417,6 +419,28 @@ class DoubleHmacFieldStrategyTest {
 		assertThat(testEntity.getHmacKeyId2()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		then(mockCryptoKeyProvider).shouldHaveNoInteractions();
 		then(mockEncryptionService).shouldHaveNoInteractions();
+	}
+
+	@Test
+	void emptyValuesArePassedToDelegate() {
+		given(mockHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+		given(mockHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+		testEntity.setPan("");
+		testEntity.setUserName("");
+
+		doubleHmacFieldStrategy.hmac(testEntity);
+
+		assertThat(testEntity.getPanHmac1()).isEmpty();
+		assertThat(testEntity.getPanHmac2()).isEmpty();
+		assertThat(testEntity.getUserNameHmac1()).isEmpty();
+		assertThat(testEntity.getUserNameHmac2()).isEmpty();
+
+		ArgumentCaptor<Collection<HmacHolder>> captor = ArgumentCaptor.captor();
+		then(mockEncryptionService).should().hmac(captor.capture());
+		assertThat(captor.getValue()).hasSize(2)
+				.allMatch(holder -> holder.getValue().isEmpty() && holder.getCryptoKey().equals(TEST_CRYPTO_KEY))
+				.extracting(HmacHolder::getHmacAlias).containsExactlyInAnyOrder("pan", "userName");
 	}
 
 	@Test

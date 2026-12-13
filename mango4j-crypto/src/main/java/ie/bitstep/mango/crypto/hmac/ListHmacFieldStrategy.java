@@ -328,7 +328,7 @@ public class ListHmacFieldStrategy implements HmacStrategy {
 			}
 
 			if (hmacPurposesForThisField.contains(Hmac.Purposes.UNIQUE) && !belongsToGroup(sourceField) // groups are processed below
-					&& (!entry.getValue().isOptionalUnique() || fieldValue != null)) { // only add unique HMACs for optional fields if the value is not null
+					&& (!entry.getValue().isOptionalUnique() || (fieldValue != null && !fieldValue.isEmpty()))) {
 				uniqueHmacs.addAll(defaultHmacHoldersForThisField);
 			}
 		}
@@ -356,16 +356,17 @@ public class ListHmacFieldStrategy implements HmacStrategy {
 	private void populateCompoundUniqueHmacs(Object entity, List<HmacHolder> uniqueHmacs, List<CryptoKey> currentHmacKeys) {
 		UniqueGroupSet entityInstanceUniqueGroups = new UniqueGroupSet(this.entityUniqueGroups);
 		entityInstanceUniqueGroups.getGroups().forEach((groupName, group) -> {
+			List<String> values = new ArrayList<>();
 			for (UniqueGroupMember uniqueGroupMember : group.getUniqueGroupWrappers()) {
 				String fieldValue = getFieldStringValue(entity, uniqueGroupMember.field());
-				if (uniqueGroupMember.uniqueGroup().isOptional() && fieldValue == null) {
+				if (uniqueGroupMember.uniqueGroup().isOptional() && (fieldValue == null || fieldValue.isEmpty())) {
 					return;
 				}
+				values.add(fieldValue);
 			}
-			StringBuilder valueToHmac = new StringBuilder();
-			group.getUniqueGroupWrappers().forEach(uniqueGroupMember -> valueToHmac.append(getFieldStringValue(entity, uniqueGroupMember.field())));
+			String valueToHmac = CompoundUniqueValueCalculator.calculate(values);
 			List<HmacHolder> defaultCompoundUniqueHmacHolders = currentHmacKeys.stream()
-					.map(cryptoKey -> new HmacHolder(cryptoKey, valueToHmac.toString(), groupName))
+					.map(cryptoKey -> new HmacHolder(cryptoKey, valueToHmac, groupName))
 					.toList();
 			uniqueHmacs.addAll(defaultCompoundUniqueHmacHolders);
 		});
