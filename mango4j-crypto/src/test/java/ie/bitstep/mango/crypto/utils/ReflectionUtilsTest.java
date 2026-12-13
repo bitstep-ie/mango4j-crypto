@@ -37,7 +37,7 @@ class ReflectionUtilsTest {
 	void getFieldStringValueEmpty() throws NoSuchFieldException {
 		TestClass entity = new TestClass();
 		entity.field4 = "";
-		assertThat(ReflectionUtils.getFieldStringValue(entity, TestClass.class.getDeclaredField("field4"))).isNull();
+		assertThat(ReflectionUtils.getFieldStringValue(entity, TestClass.class.getDeclaredField("field4"))).isEmpty();
 	}
 
 	@Test

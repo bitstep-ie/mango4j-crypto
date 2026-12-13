@@ -292,8 +292,9 @@ KEY_ON or KEY_OFF this RekeyScheduler will trigger the rekeying process the next
 The scheduler ignores keys whose `keyStartTime` is in the future when selecting rekey tasks, target keys and keys for
 cleanup. A key becomes eligible when its start time is reached; the configured key cache period must also have elapsed.
 For single-HMAC rekeys, the scheduler's selected tenant key is used directly rather than resolving the current key from
-the background thread's provider context. When all single-HMAC source fields are null or empty, their HMAC values are
-cleared and the selected key ID is still written so the record can be recognised as processed.
+the background thread's provider context. Null single-HMAC source fields have their HMAC values cleared; empty strings
+are passed to the HMAC delegate. The selected key ID is still written so the record can be recognised as processed.
+Delegates may reject empty HMAC inputs; in particular, AWS KMS `GenerateMac` requires at least one message byte.
 
 For list-HMAC `KEY_OFF` jobs, the scheduler finds records containing HMACs using the deprecated HMAC key and replaces their HMAC
 lists with values calculated using the latest HMAC key. Normal writes continue to calculate HMACs using all current keys. The

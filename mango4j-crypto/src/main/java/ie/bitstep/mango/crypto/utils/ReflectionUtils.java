@@ -17,7 +17,7 @@ public final class ReflectionUtils {
 	}
 
 	/**
-	 * Returns a field value as a string, or null if blank.
+	 * Returns a field value as a string, preserving empty strings.
 	 *
 	 * @param entity the entity instance
 	 * @param sourceField the field to read
@@ -27,7 +27,7 @@ public final class ReflectionUtils {
 		try {
 			sourceField.setAccessible(true); // NOSONAR
 			Object fieldValue = sourceField.get(entity);
-			return (fieldValue == null || fieldValue.toString().isEmpty()) ? null : fieldValue.toString();
+			return fieldValue == null ? null : fieldValue.toString();
 		} catch (Exception e) {
 			throw new NonTransientCryptoException(String.format("A %s error occurred trying to get the value of field: %s on type: %s", e.getClass().getSimpleName(), sourceField.getName(), entity.getClass().getSimpleName()), e);
 		}

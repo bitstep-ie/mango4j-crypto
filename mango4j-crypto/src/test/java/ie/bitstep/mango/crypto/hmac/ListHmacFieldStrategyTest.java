@@ -677,15 +677,17 @@ class ListHmacFieldStrategyTest {
 		CryptoShieldHmacHolder usernameHmacHolder = testEntity.getLookups().stream().filter(hmacHolder -> TEST_USER_NAME_FIELD_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(usernameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(usernameHmacHolder.getHmacAlias()).isEqualTo(TEST_USER_NAME_FIELD_NAME);
-		assertThat(usernameHmacHolder.getValue()).isNull();
+		assertThat(usernameHmacHolder.getValue()).isEmpty();
+		assertThat(testEntity.getUniqueValues()).singleElement().satisfies(holder -> assertThat(holder.getValue()).isEmpty());
 
 		assertThat(testEntity.getNumberOfTimesAddLookupsWasCalled()).isEqualTo(1);
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
-		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
+		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
 				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().isEmpty())
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TEST_PAN_FIELD_NAME));
 	}
 
@@ -825,15 +827,16 @@ class ListHmacFieldStrategyTest {
 		CryptoShieldHmacHolder usernameHmacHolder = testEntity.getLookups().stream().filter(hmacHolder -> TEST_USER_NAME_FIELD_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(usernameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(usernameHmacHolder.getHmacAlias()).isEqualTo(TEST_USER_NAME_FIELD_NAME);
-		assertThat(usernameHmacHolder.getValue()).isNull();
+		assertThat(usernameHmacHolder.getValue()).isEmpty();
 
 		assertThat(testEntity.getNumberOfTimesAddLookupsWasCalled()).isEqualTo(1);
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
-		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
+		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
 				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().isEmpty())
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TEST_PAN_FIELD_NAME));
 	}
 
@@ -859,6 +862,7 @@ class ListHmacFieldStrategyTest {
 	void hmacAllEmptyFieldValuesSuccess() {
 		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
 		given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+		given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
 
 		annotatedEntityForListHmacFieldStrategy.setPan("");
 		annotatedEntityForListHmacFieldStrategy.setUserName("");
@@ -870,7 +874,9 @@ class ListHmacFieldStrategyTest {
 		assertThat(annotatedEntityForListHmacFieldStrategy.getNumberOfTimesAddLookupsWasCalled()).isEqualTo(1);
 		assertThat(annotatedEntityForListHmacFieldStrategy.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
-		then(mockEncryptionService).shouldHaveNoInteractions();
+		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
+		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
+				.allMatch(holder -> holder.getValue().isEmpty());
 	}
 
 	@Test
@@ -936,7 +942,7 @@ class ListHmacFieldStrategyTest {
 		CryptoShieldHmacHolder panHmacHolder = annotatedEntityForListHmacFieldStrategy.getLookups().stream().filter(hmacHolder -> TEST_PAN_FIELD_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(panHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(panHmacHolder.getHmacAlias()).isEqualTo(TEST_PAN_FIELD_NAME);
-		assertThat(panHmacHolder.getValue()).isNull();
+		assertThat(panHmacHolder.getValue()).isEmpty();
 
 		assertThat(annotatedEntityForListHmacFieldStrategy.getUniqueValues()).hasSize(1);
 		CryptoShieldHmacHolder uniqueFieldUserNameHmacHolder = annotatedEntityForListHmacFieldStrategy.getUniqueValues().stream()
@@ -949,9 +955,10 @@ class ListHmacFieldStrategyTest {
 		assertThat(annotatedEntityForListHmacFieldStrategy.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
-		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
+		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
 				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_USERNAME))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().isEmpty())
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TEST_USER_NAME_FIELD_NAME));
 	}
 
@@ -1007,9 +1014,10 @@ class ListHmacFieldStrategyTest {
 		assertThat(annotatedEntityForListHmacFieldStrategy.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
-		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
+		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
 				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().isEmpty())
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TEST_PAN_FIELD_NAME));
 	}
 
@@ -1092,14 +1100,14 @@ class ListHmacFieldStrategyTest {
 				.filter(hmacHolder -> TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(uniqueFieldUserNameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(uniqueFieldUserNameHmacHolder.getHmacAlias()).isEqualTo(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME);
-		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN + TEST_USERNAME);
+		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME);
 
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
 		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
-				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN + TEST_USERNAME))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME))
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME));
 	}
 
@@ -1126,14 +1134,14 @@ class ListHmacFieldStrategyTest {
 				.filter(hmacHolder -> TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(uniqueFieldUserNameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(uniqueFieldUserNameHmacHolder.getHmacAlias()).isEqualTo(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME);
-		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN + TEST_USERNAME);
+		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME);
 
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
 		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
-				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN + TEST_USERNAME))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME))
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME));
 	}
 
@@ -1183,14 +1191,14 @@ class ListHmacFieldStrategyTest {
 				.filter(hmacHolder -> TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(uniqueFieldUserNameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(uniqueFieldUserNameHmacHolder.getHmacAlias()).isEqualTo(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME);
-		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN + "null");
+		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN.length() + ":" + TEST_PAN + "-1:");
 
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
 		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
-				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN + "null"))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN.length() + ":" + TEST_PAN + "-1:"))
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME));
 	}
 
@@ -1263,14 +1271,16 @@ class ListHmacFieldStrategyTest {
 				.filter(hmacHolder -> TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(uniqueFieldUserNameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(uniqueFieldUserNameHmacHolder.getHmacAlias()).isEqualTo(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME);
-		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN + TEST_USERNAME + TEST_FAVOURITE_COLOR);
+		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME
+				+ TEST_FAVOURITE_COLOR.length() + ":" + TEST_FAVOURITE_COLOR);
 
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
 		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(1)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
-				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN + TEST_USERNAME + TEST_FAVOURITE_COLOR))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME
+						+ TEST_FAVOURITE_COLOR.length() + ":" + TEST_FAVOURITE_COLOR))
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME));
 	}
 
@@ -1297,7 +1307,7 @@ class ListHmacFieldStrategyTest {
 				.filter(hmacHolder -> TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME.equals(hmacHolder.getHmacAlias())).findFirst().orElseThrow();
 		assertThat(uniqueFieldUserNameHmacHolder.getCryptoKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
 		assertThat(uniqueFieldUserNameHmacHolder.getHmacAlias()).isEqualTo(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME);
-		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN + TEST_USERNAME);
+		assertThat(uniqueFieldUserNameHmacHolder.getValue()).isEqualTo(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME);
 
 		assertThat(testEntity.getNumberOfTimesAddUniqueValuesWasCalled()).isEqualTo(1);
 
@@ -1312,7 +1322,7 @@ class ListHmacFieldStrategyTest {
 		then(mockEncryptionService).should().hmac(cryptoShieldHmacHolderArgumentCaptor.capture());
 		assertThat(cryptoShieldHmacHolderArgumentCaptor.getValue()).hasSize(2)
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
-				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN + TEST_USERNAME))
+				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN.length() + ":" + TEST_PAN + TEST_USERNAME.length() + ":" + TEST_USERNAME))
 				.anyMatch(hmacHolder -> hmacHolder.getHmacAlias().equals(TestAnnotatedEntityForListHmacFieldStrategyWithHmacOnlyUniqueGroup.TEST_GROUP_NAME))
 				.anyMatch(hmacHolder -> hmacHolder.getCryptoKey().equals(TEST_CRYPTO_KEY))
 				.anyMatch(hmacHolder -> hmacHolder.getValue().equals(TEST_PAN))
@@ -1337,7 +1347,7 @@ class ListHmacFieldStrategyTest {
 	class RepeatableUniqueGroups {
 
 		@Test
-		void hmacUsesEachGroupsOrderAndOptionalSetting() {
+		void hmacUsesEachGroupsOrder() {
 			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
 			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
 			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
@@ -1349,21 +1359,76 @@ class ListHmacFieldStrategyTest {
 			listHmacFieldStrategy.hmac(entity);
 
 			assertThat(entity.getUniqueValues()).containsExactlyInAnyOrder(
-					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretplain", "first"),
-					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "plainsecret", "second"));
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "6:secret5:plain", "first"),
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "5:plain6:secret", "second"));
 			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secret", "secret"));
+		}
 
+		@Test
+		void hmacOmitsOptionalGroupWhenSecretIsNull() {
+			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
 			entity.secret = null;
+			entity.plain = "plain";
+
 			listHmacFieldStrategy.hmac(entity);
 
-			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "nullplain", "first"));
+			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "-1:5:plain", "first"));
 			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, null, "secret"));
+		}
 
+		@Test
+		void hmacOmitsOptionalGroupWhenPlainValueIsNull() {
+			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
 			entity.secret = "secret";
 			entity.plain = null;
+
 			listHmacFieldStrategy.hmac(entity);
 
-			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretnull", "first"));
+			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "6:secret-1:", "first"));
+		}
+
+		@Test
+		void hmacOmitsOptionalGroupWhenPlainValueIsEmpty() {
+			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
+			entity.secret = "secret";
+			entity.plain = "";
+
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "6:secret0:", "first"));
+		}
+
+		@Test
+		void hmacDistinguishesAmbiguousCompoundValues() {
+			given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+			given(mockStrategyHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+			given(mockStrategyHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+			listHmacFieldStrategy = new ListHmacFieldStrategy(RepeatedGroupsEntity.class, mockStrategyHmacHelper);
+			RepeatedGroupsEntity entity = new RepeatedGroupsEntity();
+			entity.secret = "ab";
+			entity.plain = "c";
+
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).contains(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "2:ab1:c", "first"));
+
+			entity.secret = "a";
+			entity.plain = "bc";
+			listHmacFieldStrategy.hmac(entity);
+
+			assertThat(entity.getUniqueValues()).contains(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "1:a2:bc", "first"));
 		}
 
 		@Test
@@ -1403,8 +1468,8 @@ class ListHmacFieldStrategyTest {
 			new RekeyListHmacFieldStrategy(listHmacFieldStrategy, TEST_CRYPTO_KEY).hmac(entity);
 
 			assertThat(entity.getUniqueValues()).containsExactlyInAnyOrder(
-					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secretplain", "first"),
-					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "plainsecret", "second"));
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "6:secret5:plain", "first"),
+					new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "5:plain6:secret", "second"));
 			assertThat(entity.getLookups()).containsExactly(new CryptoShieldHmacHolder(TEST_CRYPTO_KEY_ID, "secret", "secret"));
 			then(mockCryptoKeyProvider).shouldHaveNoInteractions();
 		}
