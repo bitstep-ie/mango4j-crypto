@@ -34,7 +34,7 @@ Goals
   the key information stored in the ciphertext.
 - Only **two** pool keys are unwrapped at any time (current and standby). Deeper keys are wrapped-only.
 - Keep `LingeringCloseCache` semantics: a key that leaves service stays usable for threads that already hold it.
-- No change to the stored ciphertext format and no breaking API change.
+- Tenant isolation in the cache, and a decrypt-time tenant check (section 16). The check is a library-wide fix, not specific to this delegate.
 
 Non-goals
 
@@ -302,9 +302,12 @@ Each step compiles and passes tests on its own; PIT thresholds (98/99) apply.
 4. **Wire into the service:** `currentForEncrypt` with a pool per `cryptoKey.getId()`, per-instance cache, pools and daemon thread factory, new settings, minimum
    size validation, `AutoCloseable`.
 5. **Optional:** per-key single-flight on the decrypt miss path (section 7).
-6. **Docs:** `core-delegates.md` and `encryption.md`, update statuses in `review.md`.
+6. **Tenant isolation:** section 16 (the library-wide check is its own change and can land before or after the pool).
+7. **Docs:** `core-delegates.md` and `encryption.md`, update statuses in `review.md`.
 
 ## 14. Test plan
+
+Tenant isolation tests are listed in section 16.5.
 
 Unit (fake `Clock`, manual scheduler):
 
@@ -342,3 +345,101 @@ remaining life plus the standby). Above it, keys rotate by use and tolerance shr
 key lasts about 33 minutes, so roughly 33 to 66 minutes). Anyone with a different corporate limit configures it. Raising
 `poolSize` does not extend outage tolerance, because cold keys are wrapped only; only longer keys or an unwrapped deeper
 standby would (deliberately not done, to keep two unwrapped keys per tenant).
+
+## 16. Tenant isolation
+
+### 16.1 The flaw is general, not specific to the cached wrapped key delegate
+
+The library never checks that the tenant making a decrypt call is the tenant that owns the data.
+`EncryptionService.decrypt(String)` takes only the stored ciphertext; `CiphertextFormatter.parse` resolves the
+`CryptoKey` named by the `cryptoKeyId` in that ciphertext through `CryptoKeyProvider.getById(...)`. Nothing compares that
+key's `tenantId` with the caller's. `tenantId` is used only by `RekeyScheduler` to group keys.
+
+This affects **every** delegate (PBKDF2, wrapped, cached wrapped, AWS KMS, test delegates) and every caller of
+`CryptoShield.decrypt`. Application code that passes tenant A's ciphertext in tenant B's request context gets plaintext,
+as long as the key service allows the wrapping key to be used. The cached delegate makes it a little worse, because a key
+already cached for tenant A is served without any key service call that could have denied it, but removing the cache
+would not fix it.
+
+It should be recorded in `review.md` as its own finding and fixed in the library core (`CryptoKeyProvider` and
+`EncryptionService`), independent of this design.
+
+### 16.2 What carries the tenant
+
+A wrapped data key has no tenant and no owner: its `DATA_ENCRYPTION_KEY_ID` is a random UUID. The tenant belongs to the
+`CryptoKey`s:
+
+| Object | Tenant source |
+|---|---|
+| Stored ciphertext | its `cryptoKeyId` names the `CryptoKey` (for this delegate, type `CACHED_WRAPPED`) which has a `tenantId` |
+| Wrapping key (key encryption key) | the `CryptoKey` whose id is in that key's configuration (`keyEncryptionKey`), resolved by `getWrappingKey(...)` through `getById` |
+| Data key (DEK) | none; an opaque id inside the tenant's partition |
+
+`CryptoKey` ids are required to be **unique across tenants** in the application's key store. A stored `cryptoKeyId`
+therefore identifies its tenant, and **no change to the ciphertext format is needed**. Existing ciphertext keeps working.
+This must be documented as a requirement on `CryptoKeyProvider` implementations.
+
+### 16.3 Library-wide fix (not delegate specific)
+
+1. **Tenant-scoped lookup.** Add to the `CryptoKeyProvider` SPI
+   `default CryptoKey getById(String tenantId, String cryptoKeyId)`. The default calls `getById(cryptoKeyId)` and
+   verifies `key.getTenantId()` equals `tenantId`, throwing `TenantMismatchException` (or the existing not-found
+   behaviour, as configured) otherwise. Existing providers keep working; providers can override it to enforce tenancy in
+   their own queries.
+2. **Caller tenant.** `callerTenant` = the explicit tenant argument if given, otherwise
+   `getCurrentEncryptionKey().getTenantId()` (the application's request context). Null equals null, so applications
+   without tenants are unaffected.
+3. **Decrypt:** `CiphertextFormatter.parse` resolves the ciphertext's key with `getById(callerTenant, cryptoKeyId)`, so
+   a ciphertext from another tenant fails before any cache lookup, unwrap or decryption. The message must not reveal
+   key ids or tenants beyond what the caller already holds.
+4. **Wrapping key:** delegates resolve their wrapping key the same way. For the cached delegate `getWrappingKey(...)`
+   uses `getById(callerTenant, keyEncryptionKey)`, so a tenant cannot wrap or unwrap with another tenant's key encryption
+   key. A key encryption key shared by several tenants must be modelled explicitly: a null `tenantId` on the key means
+   shared, and the default method accepts it. This rule applies to key encryption keys only, not to the ciphertext's own key.
+5. **Cross-tenant callers.** `RekeyScheduler` and batch jobs use an explicit overload, `decrypt(cipherText, tenantId)`.
+   The scheduler already iterates per tenant and passes its `tenantId`. The overload is the only way to act for another
+   tenant and is a deliberate, visible call. The list and batch variants behave the same way.
+6. **Rollout:** a `tenantCheck` setting with values `ENFORCE`, `WARN` (log the mismatch and continue) and `OFF`, so existing
+   deployments that legitimately mix tenants can find them before enforcing. The default for existing deployments is a
+   release decision.
+
+Not proposed here: binding the tenant into the GCM additional authenticated data so that a moved ciphertext also fails
+cryptographically. It needs an incompatible format change and is a separate follow-up.
+
+### 16.4 Cached wrapped key delegate: partitioned caches
+
+Defence in depth for this delegate, on top of the library-wide check:
+
+- The decrypt cache and the current slots are partitioned by tenant using composite keys:
+  `(tenantId, dataKeyId)` for keyed entries and `(tenantId, cryptoKeyId)` for current slots. `tenantId` is taken from
+  the ciphertext's `CryptoKey` (section 16.2), not from the data key. The existing slot per `cryptoKey.getId()` already
+  implies a tenant.
+- Decrypt looks in the partition of the **caller's** tenant, never one implied by the ciphertext. With the check on,
+  the two are the same. With the check on `WARN` or `OFF`, a call for the wrong tenant still cannot be served another
+  tenant's cached plaintext key: it falls through to the key service unwrap, where the key policy can also refuse it.
+- One `LingeringCloseCache` with one scheduler serves all tenants. A cache instance per tenant is rejected: it would add
+  two periodic tasks and a scheduler reference per tenant. Partitions with no entries and no pool are dropped after
+  `poolIdleTimeout`.
+- Applications without tenants use a single partition with a null tenant.
+- Demoting a retired current key into the keyed map (section 6) puts it in the same tenant's partition. Lingering close
+  and sliding expiry are unchanged and apply per entry.
+
+### 16.5 Tests
+
+- Decrypt with the wrong tenant throws `TenantMismatchException` for each delegate, with no cache lookup and no key service
+  call (verify with mocks).
+- Same tenant: succeeds. Null tenant on both sides: succeeds.
+- Wrapping key belonging to another tenant is rejected; a shared (null tenant) key encryption key is accepted.
+- The default `getById(tenantId, id)` accepts a matching tenant and rejects others; an overriding provider is honoured.
+- Explicit `decrypt(cipherText, tenantId)`: succeeds for the matching tenant and fails otherwise; `RekeyScheduler` still
+  works across tenants.
+- `WARN` logs and continues; `OFF` skips the check.
+- Cached delegate with the check set to `OFF`: tenant B cannot get a plaintext key cached for tenant A; it triggers an unwrap.
+- Partitions: two tenants do not share entries; idle partitions are dropped.
+- Stored ciphertext from before this change decrypts unchanged.
+
+### 16.6 Open questions
+
+1. Default of `tenantCheck` for existing deployments (`WARN` first, or `ENFORCE`)?
+2. Exception type and whether it extends the existing non-transient crypto exception.
+3. Should the batch and list decrypt variants require the explicit overload when the list spans tenants?
