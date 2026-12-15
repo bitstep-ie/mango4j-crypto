@@ -1140,6 +1140,21 @@ class CryptoShieldTest {
 	}
 
 	@Test
+	void decryptMissingFieldClearsExistingValue() throws JsonProcessingException {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		given(mockEncryptionService.decrypt(TEST_MOCK_ENCRYPTED_DATA)).willReturn(TEST_MOCK_SOURCE_CIPHERTEXT);
+		given(mockedObjectMapper.readTree(TEST_MOCK_SOURCE_CIPHERTEXT)).willReturn(objectNode);
+		testEntity.setPan(TEST_PAN);
+		testEntity.setEncryptedData(TEST_MOCK_ENCRYPTED_DATA);
+		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate), null);
+		overrideDirectlyInstantiatedFieldsWithMocks();
+
+		cryptoShield.decrypt(testEntity);
+
+		assertThat(testEntity.getPan()).isNull();
+	}
+
+	@Test
 	void decryptNoExistingEncryptedData() {
 		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
 		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate), null);
