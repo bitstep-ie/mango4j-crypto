@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Constructor;
 import java.util.Arrays;
 import java.util.List;
 
@@ -11,6 +12,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CompoundUniqueValueCalculatorTest {
+
+	@Test
+	void constructor() throws NoSuchMethodException {
+		Constructor<CompoundUniqueValueCalculator> constructor = CompoundUniqueValueCalculator.class.getDeclaredConstructor();
+		constructor.setAccessible(true);
+
+		assertThatThrownBy(constructor::newInstance).hasCauseInstanceOf(AssertionError.class);
+	}
 
 	@Test
 	void distinguishesValuesWithAmbiguousConcatenations() {

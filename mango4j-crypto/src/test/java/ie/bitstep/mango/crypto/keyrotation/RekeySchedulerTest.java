@@ -6,34 +6,44 @@ import ie.bitstep.mango.crypto.CryptoShield;
 import ie.bitstep.mango.crypto.RekeyCryptoShield;
 import ie.bitstep.mango.crypto.core.domain.CryptoKey;
 import ie.bitstep.mango.crypto.core.domain.CryptoKeyUsage;
+import ie.bitstep.mango.crypto.core.exceptions.NonTransientCryptoException;
 import ie.bitstep.mango.crypto.core.providers.CryptoKeyProvider;
+import ie.bitstep.mango.crypto.hmac.HmacStrategy;
 import ie.bitstep.mango.crypto.hmac.SingleHmacFieldStrategy;
 import ie.bitstep.mango.crypto.hmac.DoubleHmacFieldStrategy;
 import ie.bitstep.mango.crypto.hmac.ListHmacFieldStrategy;
+import ie.bitstep.mango.crypto.keyrotation.exceptions.TooManyFailuresException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.MockedConstruction;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static ie.bitstep.mango.crypto.core.domain.CryptoKey.RekeyMode.KEY_OFF;
 import static ie.bitstep.mango.crypto.core.domain.CryptoKey.RekeyMode.KEY_ON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -124,6 +134,29 @@ class RekeySchedulerTest {
 				key("two", NOW.minusSeconds(20), null, null)));
 		noMode.run();
 		verifyNoInteractions(noMode.service, noMode.keyManager);
+	}
+
+	@Test
+	void providerFailureDoesNotEscapeScheduledTask() {
+		Harness harness = new Harness(List.of());
+		when(harness.provider.getAllCryptoKeys()).thenThrow(new IllegalStateException());
+
+		harness.run();
+
+		verifyNoInteractions(harness.service, harness.keyManager);
+	}
+
+	@Test
+	void tooManyFailuresDuringTenantSetupAreCaught() {
+		Harness harness = new Harness(List.of(
+				key("old", NOW.minusSeconds(30), null, null),
+				key("target", NOW.minusSeconds(20), null, KEY_ON)));
+		when(harness.config.getMaximumToleratedFailuresPerExecution())
+				.thenThrow(new TooManyFailuresException("failure threshold"));
+
+		harness.run();
+
+		verifyNoInteractions(harness.service, harness.keyManager);
 	}
 
 	@Test
@@ -317,6 +350,74 @@ class RekeySchedulerTest {
 	}
 
 	@Test
+	void singleStrategyKeyOffQueriesOldKey() {
+		CryptoKey old = key("old", NOW.minusSeconds(30), null, KEY_OFF);
+		CryptoKey latest = key("latest", NOW.minusSeconds(20), null, null);
+		Harness harness = new Harness(List.of(old, latest));
+
+		harness.run();
+
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+	}
+
+	@Test
+	void unsupportedHmacStrategyDoesNotCreateRekeyTask() {
+		CryptoKey old = key("old", NOW.minusSeconds(30), null, null);
+		CryptoKey target = key("target", NOW.minusSeconds(20), null, KEY_ON);
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getHmacStrategy(TestEntity.class)).thenReturn(Optional.of(mock(HmacStrategy.class)));
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verify(harness.service, never()).findRecordsUsingCryptoKey(any());
+		verify(harness.service, never()).notify(any());
+	}
+
+	@Test
+	void encryptionKeyModeChangingDuringRunDoesNotCreateTask() {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "");
+		CryptoKey target = spy(encryptionKey("target", NOW.minusSeconds(20), KEY_ON, ""));
+		doReturn(KEY_ON, KEY_ON, null, null).when(target).getRekeyMode();
+		Harness harness = new Harness(List.of(old, target));
+		harness.cipherGroups("");
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verifyNoInteractions(harness.keyManager);
+	}
+
+	@Test
+	void singleHmacStrategyModeClearedBeforeTaskCreationDoesNotCreateTask() {
+		CryptoKey old = key("old", NOW.minusSeconds(30), null, null);
+		CryptoKey target = spy(key("target", NOW.minusSeconds(20), null, KEY_ON));
+		doReturn(KEY_ON, KEY_ON, KEY_ON, KEY_ON, KEY_ON, null, null).when(target).getRekeyMode();
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getHmacStrategy(TestEntity.class)).thenReturn(Optional.of(mock(SingleHmacFieldStrategy.class)));
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verify(harness.service, never()).notify(any());
+	}
+
+	@Test
+	void listHmacStrategyModeClearedBeforeTaskCreationDoesNotCreateTask() {
+		CryptoKey old = key("old", NOW.minusSeconds(30), null, null);
+		CryptoKey target = spy(key("target", NOW.minusSeconds(20), null, KEY_ON));
+		doReturn(KEY_ON, KEY_ON, KEY_ON, KEY_ON, KEY_ON, null, null).when(target).getRekeyMode();
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getHmacStrategy(TestEntity.class)).thenReturn(Optional.of(mock(ListHmacFieldStrategy.class)));
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verify(harness.service, never()).notify(any());
+	}
+
+	@Test
 	void keyOffOnMiddleHmacKeyDoesNotStartTask() {
 		CryptoKey old = key("old", NOW.minusSeconds(40), null, null);
 		CryptoKey middle = key("middle", NOW.minusSeconds(30), null, KEY_OFF);
@@ -377,6 +478,55 @@ class RekeySchedulerTest {
 		harness.run();
 		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
 		verifyNoInteractions(harness.keyManager);
+	}
+
+	@Test
+	void encryptionFailureDoesNotPreventHmacProcessing() {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "");
+		Harness harness = new Harness(List.of(old, target));
+		doThrow(new IllegalStateException()).when(harness.manager).getCipherGroups(TestEntity.class);
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verifyNoInteractions(harness.keyManager);
+	}
+
+	@Test
+	void cascadeFieldsPreventEntityFromBeingSkippedWithoutCipherGroups() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("cascadeEncryptedEntity")));
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verifyNoInteractions(harness.keyManager);
+	}
+
+	@Test
+	void cleanupSkipsEntitiesWithoutCipherGroupsAndNonMatchingSelectors() {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "selector");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "selector");
+		Harness harness = new Harness(List.of(old, target));
+		harness.cipherGroups("selector");
+
+		RekeyService<NoCipherGroupEntity> withoutCipherGroups = mock(RekeyService.class);
+		when(withoutCipherGroups.getEntityType()).thenReturn(NoCipherGroupEntity.class);
+		RekeyService<OtherCipherGroupEntity> nonMatching = mock(RekeyService.class);
+		when(nonMatching.getEntityType()).thenReturn(OtherCipherGroupEntity.class);
+		harness.services.addAll(List.of(withoutCipherGroups, nonMatching));
+		when(harness.manager.getCipherGroups(OtherCipherGroupEntity.class))
+				.thenReturn(List.of(new CipherGroup("other", "other-selector", List.of(), null, null)));
+
+		harness.run();
+
+		verify(harness.keyManager).markKeyForDeletion(old);
+		verify(withoutCipherGroups, never()).findRecordsUsingCryptoKey(any());
+		verify(nonMatching, never()).findRecordsUsingCryptoKey(any());
 	}
 
 	@Test
@@ -518,6 +668,71 @@ class RekeySchedulerTest {
 	}
 
 	@Test
+	void encryptionFailureIsReportedAndOrdinalLogMessagesAreFormatted() throws ReflectiveOperationException {
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "");
+		Harness harness = new Harness(List.of(encryptionKey("old", NOW.minusSeconds(30), null, ""), target));
+		harness.cipherGroups("");
+		TestEntity failed = new TestEntity();
+		TestEntity successful = new TestEntity();
+		doReturn(List.of(failed, successful), List.of()).when(harness.service).findRecordsNotUsingCryptoKey(target);
+		when(harness.config.getMaximumToleratedFailuresPerExecution()).thenReturn(-1);
+		List<String> lazyMessages = harness.captureLazyLogs();
+		try (MockedConstruction<RekeyCryptoShield> construction = mockConstruction(RekeyCryptoShield.class,
+				(mock, context) -> doThrow(new IllegalStateException()).when(mock).encrypt(failed))) {
+			harness.run();
+		}
+
+		assertThat(lazyMessages).anyMatch(message -> message.contains("1st record"));
+		ArgumentCaptor<RekeyEvent> event = ArgumentCaptor.forClass(RekeyEvent.class);
+		verify(harness.service).notify(event.capture());
+		assertThat(event.getValue().getProgressTracker().getNumberOfRecordsFailed()).isEqualTo(1);
+	}
+
+	@Test
+	void successfulRecordsLogOrdinalsElevenThroughThirteen() throws ReflectiveOperationException {
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "");
+		Harness harness = new Harness(List.of(encryptionKey("old", NOW.minusSeconds(30), null, ""), target));
+		harness.cipherGroups("");
+		List<TestEntity> records = new ArrayList<>();
+		for (int i = 0; i < 13; i++) {
+			records.add(new TestEntity());
+		}
+		doReturn(records, List.of()).when(harness.service).findRecordsNotUsingCryptoKey(target);
+		List<String> lazyMessages = harness.captureLazyLogs();
+
+		try (MockedConstruction<RekeyCryptoShield> ignored = mockConstruction(RekeyCryptoShield.class)) {
+			harness.run();
+		}
+
+		assertThat(lazyMessages).anyMatch(message -> message.contains("11th record"));
+		assertThat(lazyMessages).anyMatch(message -> message.contains("12th record"));
+		assertThat(lazyMessages).anyMatch(message -> message.contains("13th record"));
+	}
+
+	@Test
+	void emptyAndNullTaskHolderListsReturnEmptyProgress() throws ReflectiveOperationException {
+		Harness harness = new Harness(List.of());
+		Method rekeyEntity = RekeyScheduler.class.getDeclaredMethod("rekeyEntity", List.class, ProgressTracker.class);
+		rekeyEntity.setAccessible(true);
+
+		ProgressTracker emptyResult = (ProgressTracker) rekeyEntity.invoke(harness.scheduler, List.of(), new ProgressTracker(-1));
+		ProgressTracker nullResult = (ProgressTracker) rekeyEntity.invoke(harness.scheduler, null, new ProgressTracker(-1));
+
+		assertThat(emptyResult.getNumberOfRecordsProcessed()).isZero();
+		assertThat(nullResult.getNumberOfRecordsProcessed()).isZero();
+	}
+
+	@Test
+	void emptyHmacValidationIsRejected() throws ReflectiveOperationException {
+		Harness harness = new Harness(List.of());
+		Method validate = RekeyScheduler.class.getDeclaredMethod("validateHmacKeys", String.class, List.class);
+		validate.setAccessible(true);
+
+		assertThatThrownBy(() -> validate.invoke(harness.scheduler, "tenant", List.of()))
+				.hasCauseInstanceOf(NonTransientCryptoException.class);
+	}
+
+	@Test
 	void positiveBatchIntervalProcessesNextBatch() {
 		CryptoKey target = key("target", NOW.minusSeconds(20), null, KEY_ON);
 		Harness harness = new Harness(List.of(key("old", NOW.minusSeconds(30), null, null), target));
@@ -614,20 +829,23 @@ class RekeySchedulerTest {
 		private final RekeyCryptoKeyManager keyManager = mock(RekeyCryptoKeyManager.class);
 		private final AnnotatedEntityManager manager = mock(AnnotatedEntityManager.class);
 		private final RekeySchedulerConfig config = mock(RekeySchedulerConfig.class);
+		private final CryptoKeyProvider provider = mock(CryptoKeyProvider.class);
+		private final List<RekeyService<?>> services = new ArrayList<>();
 		private final Runnable scheduledTask;
+		private final RekeyScheduler scheduler;
 
 		private Harness(List<CryptoKey> keys) {
 			ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+			services.add(service);
 			when(config.getClock()).thenReturn(Clock.fixed(NOW, ZoneOffset.UTC));
 			CryptoShield shield = mock(CryptoShield.class);
 			when(config.getCryptoShield()).thenReturn(shield);
-			when(config.getRekeyServices()).thenReturn(List.of(service));
+			when(config.getRekeyServices()).thenReturn(services);
 			when(config.getRekeyCryptoKeyManager()).thenReturn(keyManager);
 			when(config.getCryptoKeyCacheDuration()).thenReturn(Duration.ZERO);
 			when(config.getBatchInterval()).thenReturn(Duration.ZERO);
 			when(config.getRekeyCheckInterval()).thenReturn(1);
 			when(config.getRekeyTimeUnits()).thenReturn(TimeUnit.DAYS);
-			CryptoKeyProvider provider = mock(CryptoKeyProvider.class);
 			when(shield.getCryptoKeyProvider()).thenReturn(provider);
 			when(shield.getAnnotatedEntityManager()).thenReturn(manager);
 			when(provider.getAllCryptoKeys()).thenReturn(keys);
@@ -636,10 +854,23 @@ class RekeySchedulerTest {
 			ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
 			try (MockedStatic<Executors> executors = mockStatic(Executors.class)) {
 				executors.when(() -> Executors.newScheduledThreadPool(1)).thenReturn(executor);
-				new RekeyScheduler(config);
+				scheduler = new RekeyScheduler(config);
 				verify(executor).scheduleAtFixedRate(task.capture(), eq(0L), eq(1L), eq(TimeUnit.DAYS));
 			}
 			scheduledTask = task.getValue();
+		}
+
+		private List<String> captureLazyLogs() throws ReflectiveOperationException {
+			List<String> messages = new ArrayList<>();
+			System.Logger mockLogger = mock(System.Logger.class);
+			doAnswer(invocation -> {
+				messages.add(invocation.<Supplier<String>>getArgument(1).get());
+				return null;
+			}).when(mockLogger).log(any(System.Logger.Level.class), org.mockito.ArgumentMatchers.<Supplier<String>>any());
+			Field logger = RekeyScheduler.class.getDeclaredField("logger");
+			logger.setAccessible(true);
+			logger.set(scheduler, mockLogger);
+			return messages;
 		}
 
 		private void run() {
@@ -652,5 +883,12 @@ class RekeySchedulerTest {
 	}
 
 	private static class TestEntity {
+		private NoCipherGroupEntity cascadeEncryptedEntity;
+	}
+
+	private static class NoCipherGroupEntity {
+	}
+
+	private static class OtherCipherGroupEntity {
 	}
 }

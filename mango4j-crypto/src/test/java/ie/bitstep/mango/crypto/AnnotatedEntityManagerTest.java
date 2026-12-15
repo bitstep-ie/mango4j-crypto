@@ -295,6 +295,24 @@ class AnnotatedEntityManagerTest {
 	}
 
 	@Test
+	@DisplayName("Constructor test for entity with multiple @EncryptedData fields for the same cipher group")
+	void constructorMultipleEncryptedDataFieldsForCipherGroup() {
+		class TestEntityWithDuplicateEncryptedDataFields {
+			@Encrypt
+			private transient String pan;
+			@EncryptedData
+			private String firstEncryptedData;
+			@EncryptedData
+			private String secondEncryptedData;
+		}
+
+		assertThatThrownBy(() -> new AnnotatedEntityManager(List.of(TestEntityWithDuplicateEncryptedDataFields.class), mockHmacStrategyHelper))
+				.isInstanceOf(NonTransientCryptoException.class)
+				.hasMessage("TestEntityWithDuplicateEncryptedDataFields has multiple fields marked with @EncryptedData for the same cipherGroup ''. " +
+						"Please ensure that each cipherGroup has only one field annotated with @EncryptedData");
+	}
+
+	@Test
 	@DisplayName("Constructor test for entity with an @Encrypt field but without a corresponding @EncryptedData field")
 	void constructorNoEncryptedBlobFieldForEncryptField() {
 		List<Class<?>> annotatedEntityClasses = List.of(InvalidAnnotatedEntityForDoubleHmacFieldStrategyNoEncryptedDataField.class);
@@ -303,6 +321,20 @@ class AnnotatedEntityManagerTest {
 				.isInstanceOf(NonTransientCryptoException.class)
 				.hasMessage("InvalidAnnotatedEntityForDoubleHmacFieldStrategyNoEncryptedDataField has a field marked with @Encrypt but without a " +
 						"corresponding field marked with @EncryptedData");
+	}
+
+	@Test
+	@DisplayName("Constructor test for an @Encrypt field without @EncryptedData in a named cipher group")
+	void constructorNoEncryptedBlobFieldForNamedCipherGroup() {
+		class TestEntityWithoutEncryptedDataForNamedCipherGroup {
+			@Encrypt(cipherGroup = "group-a")
+			private transient String pan;
+		}
+
+		assertThatThrownBy(() -> new AnnotatedEntityManager(List.of(TestEntityWithoutEncryptedDataForNamedCipherGroup.class), mockHmacStrategyHelper))
+				.isInstanceOf(NonTransientCryptoException.class)
+				.hasMessage("TestEntityWithoutEncryptedDataForNamedCipherGroup has a field marked with @Encrypt for cipher group group-a " +
+						"but without a corresponding field marked with @EncryptedData");
 	}
 
 	@Test
