@@ -578,9 +578,7 @@ public class CryptoShield {
 				JsonNode decryptedJsonNode = objectMapper.readTree(encryptionService.decrypt(finalCiphertext));
 				for (Field field : cipherGroup.sourceFields()) {
 					JsonNode fieldValue = decryptedJsonNode.get(field.getName());
-					if (fieldValue != null) {
-						field.set(entity, objectMapper.treeToValue(fieldValue, field.getType())); // NOSONAR
-					}
+					field.set(entity, objectMapper.treeToValue(fieldValue, field.getType())); // NOSONAR
 				}
 			}
 		} catch (TransientCryptoException e) {
