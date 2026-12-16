@@ -671,4 +671,23 @@ class DoubleHmacFieldStrategyTest {
 				.isInstanceOf(RuntimeException.class)
 				.hasMessage("An error occurred trying to set the HMAC field on entity TestAnnotatedEntityForDoubleHmacFieldStrategy: NullPointerException");
 	}
+
+	@Test
+	void olderHmacTargetAccessFailureIsReported() throws NoSuchFieldException, IllegalAccessException {
+		given(mockCryptoKeyProvider.getCurrentHmacKeys()).willReturn(List.of(TEST_CRYPTO_KEY));
+		given(mockHmacHelper.cryptoKeyProvider()).willReturn(mockCryptoKeyProvider);
+		given(mockHmacHelper.encryptionService()).willReturn(mockEncryptionService);
+
+		Field pan = TestAnnotatedEntityForDoubleHmacFieldStrategy.class.getDeclaredField("pan");
+		Field olderTarget = getEntityHmacFieldsMap().get(pan).get(0);
+		olderTarget.setAccessible(false);
+		try {
+			assertThatThrownBy(() -> doubleHmacFieldStrategy.hmac(testEntity))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasMessage("An error occurred trying to set the HMAC field on entity TestAnnotatedEntityForDoubleHmacFieldStrategy: IllegalAccessException")
+					.hasCauseInstanceOf(IllegalAccessException.class);
+		} finally {
+			olderTarget.setAccessible(true);
+		}
+	}
 }

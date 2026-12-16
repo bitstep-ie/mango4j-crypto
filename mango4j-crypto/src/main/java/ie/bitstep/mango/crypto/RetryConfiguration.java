@@ -21,9 +21,7 @@ public record RetryConfiguration(int poolSize, int maxAttempts, Duration backoff
 	 * Validates and normalizes retry configuration values.
 	 */
 	public RetryConfiguration {
-		if (poolSize < 1) {
-			poolSize = 1;
-		}
+		poolSize = Math.max(1, poolSize);
 
 		if (maxAttempts < 1) {
 			throw new IllegalArgumentException(format("maxAttempts (%s) must be greater than 0", maxAttempts));
