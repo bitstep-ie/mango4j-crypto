@@ -294,6 +294,7 @@ public class CryptoShield {
 		} else {
 			retryableCommand(() -> doEncrypt(entity, cryptoShieldDelegate));
 		}
+		setCascadedFields(entity, cryptoShieldDelegate);
 	}
 
 	private void retryableCommand(Runnable command) {
@@ -326,7 +327,6 @@ public class CryptoShield {
 	private void doEncrypt(Object entity, CryptoShieldDelegate cryptoShieldDelegate) {
 		setHmacFields(entity, cryptoShieldDelegate);
 		setEncryptedDataField(entity, cryptoShieldDelegate);
-		setCascadedFields(entity, cryptoShieldDelegate);
 	}
 
 	private void setCascadedFields(Object entity, CryptoShieldDelegate cryptoShieldDelegate) {
@@ -529,13 +529,13 @@ public class CryptoShield {
 			} else {
 				retryableCommand(() -> doDecrypt(entity));
 			}
+			resetCascadedFieldsFromEncryptedData(entity);
 		}
 
 	}
 
 	private void doDecrypt(Object entity) {
 		resetFieldsFromEncryptedData(entity);
-		resetCascadedFieldsFromEncryptedData(entity);
 	}
 
 	private void resetCascadedFieldsFromEncryptedData(Object entity) {
