@@ -41,6 +41,14 @@ public class RetryConfigurationTest {
 	}
 
 	@Test
+	void retryConfigurationAcceptsMinimumAttemptsAndPoolSize() {
+		RetryConfiguration retryConfiguration = new RetryConfiguration(1, 1, TEST_BACKOFF_DURATION, TEST_BACK_OFF_MULTIPLIER);
+
+		assertThat(retryConfiguration.poolSize()).isEqualTo(1);
+		assertThat(retryConfiguration.maxAttempts()).isEqualTo(1);
+	}
+
+	@Test
 	void retryConfigurationNullBackoffDelay() {
 		RetryConfiguration retryConfiguration = new RetryConfiguration(TEST_POOL_SIZE, TEST_MAX_ATTEMPTS, null, TEST_BACK_OFF_MULTIPLIER);
 
@@ -72,5 +80,13 @@ public class RetryConfigurationTest {
 		assertThat(retryConfiguration.maxAttempts()).isEqualTo(TEST_MAX_ATTEMPTS);
 		assertThat(retryConfiguration.backoffDelay()).isEqualTo(TEST_BACKOFF_DURATION);
 		assertThat(retryConfiguration.backOffMultiplier()).isEqualTo(0.0f);
+	}
+
+	@Test
+	void retryConfigurationPreservesNegativeZeroMultiplier() {
+		RetryConfiguration retryConfiguration = new RetryConfiguration(TEST_POOL_SIZE, TEST_MAX_ATTEMPTS, TEST_BACKOFF_DURATION, -0.0f);
+
+		assertThat(Float.floatToRawIntBits(retryConfiguration.backOffMultiplier()))
+				.isEqualTo(Float.floatToRawIntBits(-0.0f));
 	}
 }

@@ -51,25 +51,24 @@
         <archetype.encoding>${encoding}</archetype.encoding>
 
         <!--    Plugin versions    -->
-        <maven.deploy.plugin.version>3.1.4</maven.deploy.plugin.version>
+        <maven.deploy.plugin.version>3.2.0</maven.deploy.plugin.version>
         <maven.help.plugin>3.6.0</maven.help.plugin>
-        <maven.compiler.plugin>3.15.0</maven.compiler.plugin>
-        <maven.surefire.plugin.version>3.5.5</maven.surefire.plugin.version>
+        <maven.compiler.plugin>3.16.0</maven.compiler.plugin>
+        <maven.surefire.plugin.version>3.7.0</maven.surefire.plugin.version>
         <maven.javadoc.plugin.version>3.12.0</maven.javadoc.plugin.version>
         <maven.checkstyle.plugin.version>3.6.0</maven.checkstyle.plugin.version>
         <checkstyle.version>10.26.1</checkstyle.version>
-        <pitest.plugin.version>1.22.1</pitest.plugin.version>
+        <pitest.plugin.version>1.31.0</pitest.plugin.version>
         <pitest.junit5.plugin.version>1.2.3</pitest.junit5.plugin.version>
 
         <!--    Dependencies versions    -->
         <mango4j.version>1.0.0</mango4j.version>
-        <junit-jupiter.version>6.1.2</junit-jupiter.version>
-        <junit-mockito.version>5.24.0</junit-mockito.version>
-        <mockito-core.version>5.23.0</mockito-core.version>
+        <junit-jupiter.version>6.1.3</junit-jupiter.version>
+        <junit-mockito.version>5.25.0</junit-mockito.version>
+        <mockito-core.version>5.25.0</mockito-core.version>
         <assertj.version>3.27.7</assertj.version>
         <jackson.version>3.3.0</jackson.version>
-        <commons-collections.version>4.5.0</commons-collections.version>
-        <slf4j-api.version>2.0.18</slf4j-api.version>
+        <slf4j-api.version>2.0.20</slf4j-api.version>
     </properties>
 
     <build>
@@ -115,7 +114,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>versions-maven-plugin</artifactId>
-                <version>2.21.0</version>
+                <version>2.26.0</version>
                 <configuration>
                     <ruleSet>
                         <ignoreVersion>

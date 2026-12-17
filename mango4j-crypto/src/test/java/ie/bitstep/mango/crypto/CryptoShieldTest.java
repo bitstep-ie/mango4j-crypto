@@ -36,7 +36,10 @@ import ie.bitstep.mango.utils.thread.NamedScheduledExecutorBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
@@ -47,16 +50,22 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static ie.bitstep.mango.crypto.testdata.TestData.PAN_FIELD_NAME;
 import static ie.bitstep.mango.crypto.testdata.TestData.SOME_HIGHLY_CONFIDENTIAL_OBJECT_TEST_VALUE;
@@ -90,7 +99,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class CryptoShieldTest {
@@ -718,6 +729,489 @@ class CryptoShieldTest {
 		then(mockedObjectMapper).should(times(3)).createObjectNode();
 	}
 
+	@Test
+	@Timeout(5)
+	void cascadedRetrySucceedsAfterTransientFailure() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure).willReturn(new ObjectMapper().createObjectNode());
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		CryptoShield shield = newCascadeRetryShield();
+		TestMockHmacEntity child = new TestMockHmacEntity();
+		try {
+			shield.encrypt(cascadeContaining(child));
+			assertThat(child.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			then(mockedObjectMapper).should(times(2)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedRetryUsesConfiguredBackoff() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		List<Long> attemptTimes = new ArrayList<>();
+		given(mockedObjectMapper.createObjectNode()).willAnswer(invocation -> {
+			attemptTimes.add(System.nanoTime());
+			if (attemptTimes.size() < 3) {
+				throw failure;
+			}
+			return new ObjectMapper().createObjectNode();
+		});
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ofMillis(80), 2));
+		shield.scheduler.shutdownNow();
+		ScheduledThreadPoolExecutor scheduler = spy(new ScheduledThreadPoolExecutor(1));
+		overrideFieldWithMock(shield, "scheduler", scheduler);
+		TestMockHmacEntity child = new TestMockHmacEntity();
+		try {
+			shield.encrypt(cascadeContaining(child));
+			assertThat(child.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			assertThat(attemptTimes).hasSize(3);
+			assertThat(attemptTimes.get(1) - attemptTimes.get(0)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(80));
+			assertThat(attemptTimes.get(2) - attemptTimes.get(1)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(240));
+			verify(scheduler, times(1)).schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+		} finally {
+			scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadeChildrenShareRetryBudget() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode()).willThrow(failure);
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		TestMockHmacEntity first = new TestMockHmacEntity();
+		TestMockHmacEntity second = new TestMockHmacEntity();
+		TestEntityWithCollectionCascadeEncryptFields parent = new TestEntityWithCollectionCascadeEncryptFields();
+		parent.setTestMockHmacEntities(List.of(first, second));
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class).hasCause(failure);
+			assertThat(first.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			assertThat(second.getEncryptionKeyId()).isNull();
+			then(mockedObjectMapper).should(times(3)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void parentAndChildShareRetryBudget() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode()).willThrow(failure);
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithBothEncryptHmacAndCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		TestEntityWithBothEncryptHmacAndCascadeEncryptFields parent = new TestEntityWithBothEncryptHmacAndCascadeEncryptFields();
+		parent.setTestMockHmacEntity1(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class).hasCause(failure);
+			assertThat(parent.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			then(mockedObjectMapper).should(times(3)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	@Timeout(5)
+	void topLevelEncryptCollectionsAndArraysShareRetryBudget(boolean array) {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode()).willThrow(failure);
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		TestMockHmacEntity first = new TestMockHmacEntity();
+		TestMockHmacEntity second = new TestMockHmacEntity();
+		Object input = array ? new TestMockHmacEntity[]{first, second} : List.of(first, second);
+		try {
+			assertThatThrownBy(() -> shield.encrypt(input)).isSameAs(failure);
+			assertThat(first.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			assertThat(second.getEncryptionKeyId()).isNull();
+			then(mockedObjectMapper).should(times(3)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadeChildrenShareIncreasingBackoff() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		List<Long> attemptTimes = new ArrayList<>();
+		given(mockedObjectMapper.createObjectNode()).willAnswer(invocation -> {
+			attemptTimes.add(System.nanoTime());
+			if (attemptTimes.size() == 1 || attemptTimes.size() == 3) {
+				throw failure;
+			}
+			return new ObjectMapper().createObjectNode();
+		});
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ofMillis(40), 2));
+		TestEntityWithCollectionCascadeEncryptFields parent = new TestEntityWithCollectionCascadeEncryptFields();
+		parent.setTestMockHmacEntities(List.of(new TestMockHmacEntity(), new TestMockHmacEntity()));
+		try {
+			shield.encrypt(parent);
+			assertThat(attemptTimes).hasSize(4);
+			assertThat(attemptTimes.get(1) - attemptTimes.get(0)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(40));
+			assertThat(attemptTimes.get(3) - attemptTimes.get(2)).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(120));
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void decryptCascadeChildrenShareRetryBudget() throws JsonProcessingException {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockEncryptionService.decrypt(TEST_MOCK_ENCRYPTED_DATA)).willThrow(failure)
+				.willReturn(TEST_MOCK_SOURCE_CIPHERTEXT).willThrow(failure);
+		given(mockedObjectMapper.readTree(TEST_MOCK_SOURCE_CIPHERTEXT)).willReturn(objectNode);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		overrideFieldWithMock(shield, "encryptionService", mockEncryptionService);
+		TestMockHmacEntity first = new TestMockHmacEntity();
+		first.setEncryptedData(TEST_MOCK_ENCRYPTED_DATA);
+		TestMockHmacEntity second = new TestMockHmacEntity();
+		second.setEncryptedData(TEST_MOCK_ENCRYPTED_DATA);
+		TestEntityWithCollectionCascadeEncryptFields parent = new TestEntityWithCollectionCascadeEncryptFields();
+		parent.setTestMockHmacEntities(List.of(first, second));
+		try {
+			assertThatThrownBy(() -> shield.decrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class).hasCause(failure);
+			then(mockEncryptionService).should(times(3)).decrypt(TEST_MOCK_ENCRYPTED_DATA);
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void topLevelDecryptCollectionSharesRetryBudget() throws JsonProcessingException {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockEncryptionService.decrypt(TEST_MOCK_ENCRYPTED_DATA)).willThrow(failure)
+				.willReturn(TEST_MOCK_SOURCE_CIPHERTEXT).willThrow(failure);
+		given(mockedObjectMapper.readTree(TEST_MOCK_SOURCE_CIPHERTEXT)).willReturn(objectNode);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		overrideFieldWithMock(shield, "encryptionService", mockEncryptionService);
+		TestMockHmacEntity first = new TestMockHmacEntity();
+		first.setEncryptedData(TEST_MOCK_ENCRYPTED_DATA);
+		TestMockHmacEntity second = new TestMockHmacEntity();
+		second.setEncryptedData(TEST_MOCK_ENCRYPTED_DATA);
+		try {
+			assertThatThrownBy(() -> shield.decrypt(List.of(first, second))).isSameAs(failure);
+			then(mockEncryptionService).should(times(3)).decrypt(TEST_MOCK_ENCRYPTED_DATA);
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void separateEncryptCallsHaveSeparateRetryBudgets() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode());
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		try {
+			TestMockHmacEntity first = new TestMockHmacEntity();
+			TestMockHmacEntity second = new TestMockHmacEntity();
+			shield.encrypt(first);
+			shield.encrypt(second);
+			assertThat(first.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			assertThat(second.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			then(mockedObjectMapper).should(times(4)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void exhaustedRetryBudgetStillAllowsOtherEntitiesFirstAttempt() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure)
+				.willReturn(new ObjectMapper().createObjectNode());
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 2, Duration.ZERO, 2));
+		TestMockHmacEntity first = new TestMockHmacEntity();
+		TestMockHmacEntity second = new TestMockHmacEntity();
+		try {
+			shield.encrypt(List.of(first, second));
+			assertThat(first.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			assertThat(second.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			then(mockedObjectMapper).should(times(3)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void maxAttemptsOneDoesNotRetryChildFailures() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure);
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 1, Duration.ZERO, 2));
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class).hasCause(failure);
+			then(mockedObjectMapper).should(times(1)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void retryWorkerClearsExecutionMarkerAfterTask() throws Exception {
+		given(mockedObjectMapper.createObjectNode()).willReturn(new ObjectMapper().createObjectNode());
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		CryptoShield shield = newCascadeRetryShield();
+		Field markerField = CryptoShield.class.getDeclaredField("executingRetryCommand");
+		markerField.setAccessible(true);
+		ThreadLocal<?> marker = (ThreadLocal<?>) markerField.get(shield);
+		try {
+			shield.encrypt(cascadeContaining(new TestMockHmacEntity()));
+			Boolean markerValue = (Boolean) shield.scheduler.submit(() -> {
+				try {
+					return marker.get();
+				} finally {
+					marker.remove();
+				}
+			}).get(1, TimeUnit.SECONDS);
+			assertThat(markerValue).isFalse();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void interruptedCascadedBackoffRestoresWorkerInterrupt() throws InterruptedException {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willAnswer(invocation -> {
+			Thread.currentThread().interrupt();
+			throw failure;
+		});
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		CryptoShield shield = new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ofSeconds(1), 2));
+		shield.scheduler.shutdownNow();
+		AtomicBoolean interrupted = new AtomicBoolean();
+		CountDownLatch finished = new CountDownLatch(1);
+		ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1) {
+			@Override
+			protected void afterExecute(Runnable runnable, Throwable throwable) {
+				interrupted.set(Thread.currentThread().isInterrupted());
+				finished.countDown();
+				super.afterExecute(runnable, throwable);
+			}
+		};
+		overrideFieldWithMock(shield, "scheduler", scheduler);
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasRootCauseInstanceOf(InterruptedException.class);
+			assertThat(finished.await(1, TimeUnit.SECONDS)).isTrue();
+			assertThat(interrupted).isTrue();
+			then(mockedObjectMapper).should(times(1)).createObjectNode();
+		} finally {
+			scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedRetryPropagatesExhaustedTransientFailure() {
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure);
+		CryptoShield shield = newCascadeRetryShield();
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasCause(failure);
+			then(mockedObjectMapper).should(times(3)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedRetryDoesNotRetryNonTransientFailure() {
+		NonTransientCryptoException failure = new NonTransientCryptoException("permanent");
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure);
+		CryptoShield shield = newCascadeRetryShield();
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasCause(failure);
+			then(mockedObjectMapper).should(times(1)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedRetryWrapsUnexpectedFailure() {
+		RuntimeException failure = new RuntimeException("unexpected");
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure);
+		CryptoShield shield = newCascadeRetryShield();
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasRootCause(failure);
+			then(mockedObjectMapper).should(times(1)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedRetryWrapsUnexpectedCheckedExceptionFromDelegate() {
+		Exception failure = new Exception("unexpected checked exception");
+		CryptoShieldDelegate delegate = mock(CryptoShieldDelegate.class);
+		given(delegate.getHmacStrategy(any())).willAnswer(invocation -> {
+			if (invocation.getArgument(0) instanceof TestMockHmacEntity) {
+				throw failure;
+			}
+			return Optional.empty();
+		});
+		CryptoShield shield = newCascadeRetryShield();
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent, delegate))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.cause()
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasMessage("An error occurred during retry attempt")
+					.hasCause(failure);
+			then(delegate).should(times(2)).getHmacStrategy(any());
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	@Timeout(5)
+	void cascadedErrorIsWrappedAsScheduledTaskFailure() {
+		AssertionError failure = new AssertionError("unexpected");
+		given(mockedObjectMapper.createObjectNode()).willThrow(failure);
+		CryptoShield shield = newCascadeRetryShield();
+		TestEntityWithCollectionCascadeEncryptFields parent = cascadeContaining(new TestMockHmacEntity());
+		try {
+			assertThatThrownBy(() -> shield.encrypt(parent))
+					.isInstanceOf(NonTransientCryptoException.class)
+					.hasMessage("An error occurred during retry attempt")
+					.hasCause(failure);
+			then(mockedObjectMapper).should(times(1)).createObjectNode();
+		} finally {
+			shield.scheduler.shutdownNow();
+		}
+	}
+
+	@Test
+	void retryWrapsSchedulerRejectionWithoutRetrying() {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
+		cryptoShield.scheduler.shutdownNow();
+		overrideFieldWithMock(cryptoShield, "scheduler", mockScheduledExecutorService);
+		RejectedExecutionException failure = new RejectedExecutionException("scheduler unavailable");
+		given(mockScheduledExecutorService.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS)))
+				.willThrow(failure);
+
+		assertThatThrownBy(() -> cryptoShield.encrypt(testEntity))
+				.isInstanceOf(NonTransientCryptoException.class)
+				.hasMessage("An error occurred during retry attempt")
+				.hasCause(failure);
+		then(mockScheduledExecutorService).should(times(1))
+				.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+	}
+
+	@SuppressWarnings({"rawtypes", "unchecked"})
+	@Test
+	void retryWrapsCancelledScheduledTaskWithoutRetrying() throws InterruptedException, ExecutionException {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
+		cryptoShield.scheduler.shutdownNow();
+		overrideFieldWithMock(cryptoShield, "scheduler", mockScheduledExecutorService);
+		ScheduledFuture mockedFuture = mock(ScheduledFuture.class);
+		CancellationException failure = new CancellationException("task cancelled");
+		given(mockedFuture.get()).willThrow(failure);
+		given(mockScheduledExecutorService.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS)))
+				.willReturn(mockedFuture);
+
+		assertThatThrownBy(() -> cryptoShield.encrypt(testEntity))
+				.isInstanceOf(NonTransientCryptoException.class)
+				.hasMessage("An error occurred during retry attempt")
+				.hasCause(failure);
+		then(mockScheduledExecutorService).should(times(1))
+				.schedule(any(Runnable.class), eq(0L), eq(TimeUnit.MILLISECONDS));
+	}
+
+	private CryptoShield newCascadeRetryShield() {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		return new CryptoShield(List.of(TestEntityWithCollectionCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
+	}
+
+	private TestEntityWithCollectionCascadeEncryptFields cascadeContaining(TestMockHmacEntity child) {
+		TestEntityWithCollectionCascadeEncryptFields parent = new TestEntityWithCollectionCascadeEncryptFields();
+		parent.setTestMockHmacEntities(List.of(child));
+		return parent;
+	}
+
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	@Test
 	void encryptWithRetryInterruptedExceptionDuringFirstAttempt() throws InterruptedException, ExecutionException {
@@ -736,7 +1230,7 @@ class CryptoShieldTest {
 		assertThatThrownBy(() -> cryptoShield.encrypt(testEntity))
 				.isInstanceOf(NonTransientCryptoException.class)
 				.hasMessage("Thread was interrupted during retry backoff sleep");
-		assertThat(Thread.currentThread().isInterrupted()).isTrue();
+		assertThat(Thread.interrupted()).isTrue();
 
 		assertThat(testEntity.getEncryptionKeyId()).isNull();
 		assertThat(testEntity.getEncryptedData()).isNull();
@@ -1284,7 +1778,7 @@ class CryptoShieldTest {
 		assertThatThrownBy(() -> cryptoShield.decrypt(testEntity))
 				.isInstanceOf(NonTransientCryptoException.class)
 				.hasMessage("Thread was interrupted during retry backoff sleep");
-		assertThat(Thread.currentThread().isInterrupted()).isTrue();
+		assertThat(Thread.interrupted()).isTrue();
 
 		then(mockEncryptionService).shouldHaveNoInteractions();
 		then(mockObjectMapperFactory).should().objectMapper();
@@ -1458,7 +1952,7 @@ class CryptoShieldTest {
 	}
 
 	@Test
-	void cascadeEncryptSuccess() throws JsonProcessingException {
+	void cascadeEncryptWithSingleThreadRetryExecutorSuccess() throws JsonProcessingException {
 		String cascadeTestEntity2PanValue = "cascadeTestEntity2Pan";
 		String cascadeTestEntity2UserNameValue = "cascadeTestEntity2UserName";
 		String cascadeTestEntity2EthnicityValue = "cascadeTestEntity2Ethnicity";
@@ -1493,7 +1987,8 @@ class CryptoShieldTest {
 		given(mockCiphertextFormatter.format(TEST_CIPHERTEXT_CONTAINER)).willReturn(TEST_MOCK_ENCRYPTED_DATA);
 
 		cryptoShield = new CryptoShield(List.of(TestEntityWithBothEncryptHmacAndCascadeEncryptFields.class, TestMockHmacEntity.class),
-				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate), null);
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
 		overrideDirectlyInstantiatedFieldsWithMocks();
 
 		TestEntityWithBothEncryptHmacAndCascadeEncryptFields testEntityWithBothEncryptHmacAndCascadeEncryptFields = new TestEntityWithBothEncryptHmacAndCascadeEncryptFields();
@@ -1705,7 +2200,7 @@ class CryptoShieldTest {
 	}
 
 	@Test
-	void decryptCascadeSuccess() throws JsonProcessingException {
+	void decryptCascadeWithSingleThreadRetryExecutorSuccess() throws JsonProcessingException {
 		String cascadeTestEntity2PanValue = "cascadeTestEntity2Pan";
 		String cascadeTestEntity2UserNameValue = "cascadeTestEntity2UserName";
 		String cascadeTestEntity2EthnicityValue = "cascadeTestEntity2Ethnicity";
@@ -1745,7 +2240,9 @@ class CryptoShieldTest {
 		TestEntityWithBothEncryptHmacAndCascadeEncryptFields testEntityWithBothEncryptHmacAndCascadeEncryptFields = new TestEntityWithBothEncryptHmacAndCascadeEncryptFields();
 		testEntityWithBothEncryptHmacAndCascadeEncryptFields.setTestMockHmacEntity2(cascadeTestEntity2);
 
-		cryptoShield = new CryptoShield(List.of(TestEntityWithBothEncryptHmacAndCascadeEncryptFields.class, TestMockHmacEntity.class), mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate), null);
+		cryptoShield = new CryptoShield(List.of(TestEntityWithBothEncryptHmacAndCascadeEncryptFields.class, TestMockHmacEntity.class),
+				mockObjectMapperFactory, mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
 		overrideDirectlyInstantiatedFieldsWithMocks();
 		testEntityWithBothEncryptHmacAndCascadeEncryptFields.setPan(null);
 		testEntityWithBothEncryptHmacAndCascadeEncryptFields.setUserName(null);

@@ -63,6 +63,7 @@ public class CryptoShield {
 	private final EncryptionService encryptionService;
 	private final CryptoShieldDelegate cryptoShieldDelegate;
 	private final RetryConfiguration retryConfiguration;
+	private final ThreadLocal<Boolean> executingRetryCommand = ThreadLocal.withInitial(() -> false);
 
 	private static final String A_S_ERROR_OCCURRED_TRYING_TO_GET_THE_VALUE_OF_FIELD_S_ON_TYPE_S = "A %s error occurred trying to get the value of field: %s on type: %s";
 
@@ -275,68 +276,161 @@ public class CryptoShield {
 	 * @param cryptoShieldDelegate implementation of {@link CryptoShieldDelegate}
 	 */
 	void encrypt(Object entity, CryptoShieldDelegate cryptoShieldDelegate) {
+		encrypt(entity, cryptoShieldDelegate, new RetryBudget());
+	}
+
+	private void encrypt(Object entity, CryptoShieldDelegate cryptoShieldDelegate, RetryBudget retryBudget) {
 		if (entity == null) {
 			return;
 		}
 
 		// recursive block just in case a collection/array was passed
 		if (entity instanceof Collection<?> collection) {
-			collection.forEach(e -> encrypt(e, cryptoShieldDelegate));
+			collection.forEach(e -> encrypt(e, cryptoShieldDelegate, retryBudget));
 		} else if (entity.getClass().isArray()) {
 			if (!Object.class.isAssignableFrom(entity.getClass().getComponentType())) {
 				throw new NonTransientCryptoException(String.format("encrypt() method doesn't support arrays of primitive types (%s)", entity.getClass().componentType()));
 			}
-			Arrays.stream((Object[]) entity).forEach(e -> encrypt(e, cryptoShieldDelegate));
+			Arrays.stream((Object[]) entity).forEach(e -> encrypt(e, cryptoShieldDelegate, retryBudget));
 		}
 
 		if (retryConfiguration == null) {
-			doEncrypt(entity, cryptoShieldDelegate);
+			doEncrypt(entity, cryptoShieldDelegate, retryBudget);
 		} else {
-			retryableCommand(() -> doEncrypt(entity, cryptoShieldDelegate));
+			retryableCommand(() -> doEncrypt(entity, cryptoShieldDelegate, retryBudget), retryBudget);
 		}
 	}
 
-	private void retryableCommand(Runnable command) {
+	/**
+	 * Executes an entity's cryptographic operation and retries it after transient failures.
+	 * This method is called only when a {@link RetryConfiguration} is present. The first
+	 * execution of each command is immediate; only subsequent executions consume a retry
+	 * and wait for a backoff delay.
+	 *
+	 * <p><strong>Shared retry budget:</strong> The top-level encrypt or decrypt call creates
+	 * one {@code retryBudget} and passes it through the operation, including its cascaded
+	 * entities and top-level collection or array elements. The budget permits at most
+	 * {@link RetryConfiguration#maxAttempts() maxAttempts} minus one retries in total,
+	 * not that many retries per entity. Each entity's first execution is free, even if an
+	 * earlier entity has exhausted the budget. For example, with {@code maxAttempts = 3},
+	 * if one child succeeds after two retries, a later child can still run once, but its
+	 * first transient failure will be propagated without another retry. Separate top-level
+	 * calls have separate budgets.</p>
+	 *
+	 * <p>A retry reruns the command that failed, rather than automatically restarting the
+	 * whole top-level operation. A command may itself include cascade traversal, however,
+	 * so retrying it can repeat work it completed before the failure. Once an exhausted
+	 * transient failure leaves a child, the cascade traversal wraps it in a
+	 * {@link NonTransientCryptoException}; that wrapper prevents the parent from retrying it.</p>
+	 *
+	 * <p><strong>Backoff:</strong> The budget also tracks the previous retry delay across
+	 * entities. After each retryable failure, the next delay is the configured base delay
+	 * in milliseconds plus the previous delay multiplied by the configured multiplier.
+	 * The product is truncated to whole milliseconds, and the initial previous delay is
+	 * zero. For example, a 100 ms base and multiplier of 2 produce delays of 100, 300,
+	 * and 700 ms, even if those retries occur in different children. A new command's
+	 * first execution does not wait for the preceding command's delay.</p>
+	 *
+	 * <p><strong>Execution and deadlock avoidance:</strong> For a command entered outside
+	 * a retry task, each attempt is scheduled on the retry executor and the calling thread
+	 * waits for its result. Cascaded commands entered on that worker execute inline instead.
+	 * Submitting a child to the same bounded executor and waiting for it could deadlock if
+	 * every worker were already waiting for a child. Inline retries sleep on the worker for
+	 * their backoff, so that worker is unavailable for other tasks during the delay. The
+	 * thread-local marker is removed when the scheduled command finishes, including on failure.</p>
+	 *
+	 * <p><strong>Failures and interruption:</strong> Only {@link TransientCryptoException}
+	 * consumes the retry budget. Non-transient crypto failures are propagated without retry;
+	 * other exceptions from the command or scheduler are wrapped in a
+	 * {@link NonTransientCryptoException} without retry. An {@link Error} thrown inline is allowed to
+	 * propagate to the scheduled task, whose failure is then wrapped when retrieved.
+	 * An interrupted wait or inline backoff restores the interrupted thread's flag and raises a
+	 * {@code NonTransientCryptoException}.
+	 * Interrupting a caller waiting for a scheduled task does not cancel that task, which may
+	 * therefore continue executing.</p>
+	 *
+	 * @param command the cryptographic operation to run
+	 * @param retryBudget the budget shared by the entire operation
+	 * @throws TransientCryptoException if a transient failure occurs after the retry budget is exhausted
+	 * @throws NonTransientCryptoException if interrupted or the operation fails non-transiently
+	 */
+	private void retryableCommand(Runnable command, RetryBudget retryBudget) {
 		long backoffDelayInMilliseconds = 0;
-		int attempts = 1;
 		while (true) {
 			try {
-				ScheduledFuture<?> future = scheduler.schedule(command, backoffDelayInMilliseconds, TimeUnit.MILLISECONDS);
-				future.get();
+				executeRetryAttempt(command, backoffDelayInMilliseconds);
 				break;
 			} catch (InterruptedException interruptedException) {
 				Thread.currentThread().interrupt();
 				throw new NonTransientCryptoException("Thread was interrupted during retry backoff sleep", interruptedException);
+			} catch (TransientCryptoException cause) {
+				backoffDelayInMilliseconds = retryBudget.nextDelay(cause);
+			} catch (NonTransientCryptoException cause) {
+				throw cause;
 			} catch (ExecutionException ex) {
-				if (ex.getCause() instanceof TransientCryptoException cause) {
-					if (attempts == retryConfiguration.maxAttempts()) {
-						throw cause;
-					}
-					backoffDelayInMilliseconds = retryConfiguration.backoffDelay().toMillis() + (long) (backoffDelayInMilliseconds * retryConfiguration.backOffMultiplier());
-				} else if (ex.getCause() instanceof NonTransientCryptoException cause) {
-					throw cause;
-				} else {
-					throw new NonTransientCryptoException("An error occurred during retry attempt", ex.getCause());
-				}
+				backoffDelayInMilliseconds = handleRetryExecutionFailure(ex, retryBudget);
+			} catch (Exception ex) {
+				throw new NonTransientCryptoException("An error occurred during retry attempt", ex);
 			}
-			++attempts;
 		}
 	}
 
-	private void doEncrypt(Object entity, CryptoShieldDelegate cryptoShieldDelegate) {
-		setHmacFields(entity, cryptoShieldDelegate);
-		setEncryptedDataField(entity, cryptoShieldDelegate);
-		setCascadedFields(entity, cryptoShieldDelegate);
+	private void executeRetryAttempt(Runnable command, long delayInMilliseconds) throws InterruptedException, ExecutionException {
+		if (Boolean.TRUE.equals(executingRetryCommand.get())) {
+			TimeUnit.MILLISECONDS.sleep(delayInMilliseconds);
+			command.run();
+		} else {
+			ScheduledFuture<?> future = scheduler.schedule(() -> {
+				executingRetryCommand.set(true);
+				try {
+					command.run();
+				} finally {
+					executingRetryCommand.remove();
+				}
+			}, delayInMilliseconds, TimeUnit.MILLISECONDS);
+			future.get();
+		}
 	}
 
-	private void setCascadedFields(Object entity, CryptoShieldDelegate cryptoShieldDelegate) {
+	private long handleRetryExecutionFailure(ExecutionException exception, RetryBudget retryBudget) {
+		if (exception.getCause() instanceof TransientCryptoException cause) {
+			return retryBudget.nextDelay(cause);
+		}
+		if (exception.getCause() instanceof NonTransientCryptoException cause) {
+			throw cause;
+		}
+		throw new NonTransientCryptoException("An error occurred during retry attempt", exception.getCause());
+	}
+
+	private final class RetryBudget {
+		private int retries;
+		private long delayInMilliseconds;
+
+		private long nextDelay(TransientCryptoException cause) {
+			if (retries >= retryConfiguration.maxAttempts() - 1) {
+				throw cause;
+			}
+			++retries;
+			delayInMilliseconds = retryConfiguration.backoffDelay().toMillis()
+					+ (long) (delayInMilliseconds * retryConfiguration.backOffMultiplier());
+			return delayInMilliseconds;
+		}
+	}
+
+	private void doEncrypt(Object entity, CryptoShieldDelegate cryptoShieldDelegate, RetryBudget retryBudget) {
+		setHmacFields(entity, cryptoShieldDelegate);
+		setEncryptedDataField(entity, cryptoShieldDelegate);
+		setCascadedFields(entity, cryptoShieldDelegate, retryBudget);
+	}
+
+	private void setCascadedFields(Object entity, CryptoShieldDelegate cryptoShieldDelegate, RetryBudget retryBudget) {
 		annotatedEntityManager.getFieldsToCascadeEncrypt(entity.getClass())
 				.forEach(cascadedField -> {
 					try {
 						if (isProcessableCollection(entity, cascadedField)) {
-							((Collection<?>) cascadedField.get(entity)).forEach(cascadedEntity -> encrypt(cascadedEntity, cryptoShieldDelegate));
+							((Collection<?>) cascadedField.get(entity)).forEach(cascadedEntity -> encrypt(cascadedEntity, cryptoShieldDelegate, retryBudget));
 						} else {
-							encrypt(cascadedField.get(entity), cryptoShieldDelegate);
+							encrypt(cascadedField.get(entity), cryptoShieldDelegate, retryBudget);
 						}
 					} catch (Exception e) {
 						throw new NonTransientCryptoException(String.format("An error occurred trying to get the value of field '%s' on entity '%s'", cascadedField.getName(), entity.getClass().getSimpleName()), e);
@@ -517,35 +611,39 @@ public class CryptoShield {
 	 * @param entity Your annotated entity which has previously been encrypted.
 	 */
 	public void decrypt(Object entity) {
+		decrypt(entity, new RetryBudget());
+	}
+
+	private void decrypt(Object entity, RetryBudget retryBudget) {
 		if (entity == null) {
 			return;
 		}
 
 		if (entity instanceof Collection<?> collection) {
-			collection.forEach(this::decrypt);
+			collection.forEach(element -> decrypt(element, retryBudget));
 		} else {
 			if (retryConfiguration == null) {
-				doDecrypt(entity);
+				doDecrypt(entity, retryBudget);
 			} else {
-				retryableCommand(() -> doDecrypt(entity));
+				retryableCommand(() -> doDecrypt(entity, retryBudget), retryBudget);
 			}
 		}
 
 	}
 
-	private void doDecrypt(Object entity) {
+	private void doDecrypt(Object entity, RetryBudget retryBudget) {
 		resetFieldsFromEncryptedData(entity);
-		resetCascadedFieldsFromEncryptedData(entity);
+		resetCascadedFieldsFromEncryptedData(entity, retryBudget);
 	}
 
-	private void resetCascadedFieldsFromEncryptedData(Object entity) {
+	private void resetCascadedFieldsFromEncryptedData(Object entity, RetryBudget retryBudget) {
 		annotatedEntityManager.getFieldsToCascadeEncrypt(entity.getClass())
 				.forEach(cascadedField -> {
 					try {
 						if (isProcessableCollection(entity, cascadedField)) {
-							((Collection<?>) cascadedField.get(entity)).forEach(this::decrypt);
+							((Collection<?>) cascadedField.get(entity)).forEach(element -> decrypt(element, retryBudget));
 						} else {
-							decrypt(cascadedField.get(entity));
+							decrypt(cascadedField.get(entity), retryBudget);
 						}
 					} catch (Exception e) {
 						throw new NonTransientCryptoException(String.format(A_S_ERROR_OCCURRED_TRYING_TO_GET_THE_VALUE_OF_FIELD_S_ON_TYPE_S, e.getClass().getSimpleName(), cascadedField.getName(), entity.getClass().getSimpleName()), e);
