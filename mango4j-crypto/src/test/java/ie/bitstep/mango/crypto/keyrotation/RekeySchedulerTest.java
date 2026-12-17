@@ -14,6 +14,8 @@ import ie.bitstep.mango.crypto.hmac.DoubleHmacFieldStrategy;
 import ie.bitstep.mango.crypto.hmac.ListHmacFieldStrategy;
 import ie.bitstep.mango.crypto.keyrotation.exceptions.TooManyFailuresException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.MockedConstruction;
@@ -235,6 +237,63 @@ class RekeySchedulerTest {
 		harness.run();
 		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
 		verifyNoInteractions(harness.keyManager);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void hmacRekeyWaitsForCachePeriodAfterActivation(boolean keyOn) {
+		CryptoKey old = key("old", NOW.minusSeconds(120), null, keyOn ? null : KEY_OFF);
+		CryptoKey target = key("target", NOW.minusSeconds(60), NOW.minusSeconds(19), keyOn ? KEY_ON : null);
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.config.getCryptoKeyCacheDuration()).thenReturn(Duration.ofSeconds(20));
+
+		harness.run();
+		verifyNoInteractions(harness.service, harness.keyManager);
+
+		when(harness.config.getClock()).thenReturn(Clock.fixed(NOW.plusSeconds(1), ZoneOffset.UTC));
+		harness.run();
+		if (keyOn) {
+			verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		} else {
+			verify(harness.service).findRecordsUsingCryptoKey(old);
+		}
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void hmacRekeyWaitsForEveryActiveKeyCachePeriod() {
+		CryptoKey old = key("old", NOW.minusSeconds(120), NOW.minusSeconds(1), KEY_OFF);
+		CryptoKey target = key("target", NOW.minusSeconds(60), null, null);
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.config.getCryptoKeyCacheDuration()).thenReturn(Duration.ofSeconds(20));
+
+		harness.run();
+
+		verifyNoInteractions(harness.service, harness.keyManager);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void rekeyWaitsForCreationWhenStartTimeIsEarlier(boolean encryption) {
+		CryptoKey old = key("old", NOW.minusSeconds(120), null, null);
+		CryptoKey target = key("target", NOW.minusSeconds(19), NOW.minusSeconds(60), KEY_ON);
+		if (encryption) {
+			old.setUsage(CryptoKeyUsage.ENCRYPTION);
+			target.setUsage(CryptoKeyUsage.ENCRYPTION);
+		}
+		Harness harness = new Harness(List.of(old, target));
+		if (encryption) {
+			harness.cipherGroups("");
+		}
+		when(harness.config.getCryptoKeyCacheDuration()).thenReturn(Duration.ofSeconds(20));
+
+		harness.run();
+		verifyNoInteractions(harness.service, harness.keyManager);
+
+		when(harness.config.getClock()).thenReturn(Clock.fixed(NOW.plusSeconds(1), ZoneOffset.UTC));
+		harness.run();
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.keyManager).markKeyForDeletion(old);
 	}
 
 	@Test
@@ -614,6 +673,29 @@ class RekeySchedulerTest {
 		harness.run();
 		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
 		verifyNoInteractions(harness.keyManager);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void encryptionRekeyWaitsForCachePeriodAfterActivation(boolean keyOn) {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(120), keyOn ? null : KEY_OFF, "");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(60), keyOn ? KEY_ON : null, "");
+		target.setKeyStartTime(NOW.minusSeconds(19));
+		Harness harness = new Harness(List.of(old, target));
+		harness.cipherGroups("");
+		when(harness.config.getCryptoKeyCacheDuration()).thenReturn(Duration.ofSeconds(20));
+
+		harness.run();
+		verifyNoInteractions(harness.service, harness.keyManager);
+
+		when(harness.config.getClock()).thenReturn(Clock.fixed(NOW.plusSeconds(1), ZoneOffset.UTC));
+		harness.run();
+		if (keyOn) {
+			verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		} else {
+			verify(harness.service, times(2)).findRecordsUsingCryptoKey(old);
+		}
+		verify(harness.keyManager).markKeyForDeletion(old);
 	}
 
 	@Test

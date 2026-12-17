@@ -177,6 +177,9 @@ public class RekeySchedulerConfig {
 		 * rekey job kicked off before this period then it would start to rekey encrypted data/HMACs to a key that some
 		 * instances don't know about. In the case of HMACs this will result in search misses and possibly the more
 		 * serious duplicate values problem (if HMACs are used to enforce uniqueness).
+		 * The scheduler waits for this period after the later of a key's creation date and its start time, so that
+		 * instances have time to observe both the key and its activation. For encryption it checks the newest key
+		 * in each affected selector group; for HMAC it checks all active tenant HMAC keys.
 		 *
 		 * @param cryptoKeyCacheDuration The length of time your application instances cache {@link CryptoKey CryptoKeys}
 		 *                               for (if applicable). If not applicable then just set it to {@link Duration#ZERO}. Cannot be null.

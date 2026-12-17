@@ -271,7 +271,7 @@ public class RekeyScheduler {
 			if (cryptoKeys.get(0).getRekeyMode() == KEY_OFF) {
 				throw new RekeySkipException(String.format("RekeyMode is set to %1$s on the latest encryption key%2$s with selector %3$s. This is a misconfiguration, the latest encryption key for a particular key selector should not be set to %1$s!!.....skipping the currently scheduled encryption rekey task for this tenant", KEY_OFF, tenantLogString(tenantId), keySelector));
 			}
-			if (cryptoKeys.get(0).getCreatedDate().plus(rekeySchedulerConfig.getCryptoKeyCacheDuration()).isAfter(now())) {
+			if (isWithinKeyCachePeriod(cryptoKeys.get(0))) {
 				throw new RekeySkipException(String.format("Some application instances might not be using the new encryption keys yet%s.....skipping the currently scheduled encryption rekey task for this tenant", tenantLogString(tenantId)));
 			}
 		});
@@ -280,6 +280,13 @@ public class RekeyScheduler {
 
 	private static Collector<CryptoKey, ?, Map<String, List<CryptoKey>>> keySelectorCollector() {
 		return groupingBy(cryptoKey -> cryptoKey.getKeySelector() == null ? "" : cryptoKey.getKeySelector());
+	}
+
+	private boolean isWithinKeyCachePeriod(CryptoKey key) {
+		Instant created = key.getCreatedDate();
+		Instant start = key.getKeyStartTime();
+		Instant available = start != null && start.isAfter(created) ? start : created;
+		return available.plus(rekeySchedulerConfig.getCryptoKeyCacheDuration()).isAfter(now());
 	}
 
 	private static <T> T last(List<T> list) {
@@ -336,7 +343,7 @@ public class RekeyScheduler {
 			// can't key off the latest key
 			throw new RekeySkipException(String.format("The latest HMAC key has a rekey mode of %1$s. You cannot set the latest key to %1$s.....skipping the currently scheduled HMAC rekey tasks for this tenant", KEY_OFF));
 		} else if (tenantHmacKeysSortedByDateDescending.stream()
-				.anyMatch(cryptoKey -> cryptoKey.getCreatedDate().plus(rekeySchedulerConfig.getCryptoKeyCacheDuration()).isAfter(now()))) {
+				.anyMatch(this::isWithinKeyCachePeriod)) {
 			throw new RekeySkipException(String.format("Some application instances might not be using some of the HMAC keys yet{0}....." +
 							"skipping the currently scheduled HMAC rekey tasks%s",
 					tenantLogString(tenantId)));
