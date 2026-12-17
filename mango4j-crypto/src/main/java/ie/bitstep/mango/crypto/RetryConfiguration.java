@@ -9,9 +9,11 @@ import static java.lang.String.format;
  * Configuration for retrying transient crypto operations.
  *
  * @param poolSize         number of threads for retry execution
- * @param maxAttempts      maximum retry attempts before failing
+ * @param maxAttempts      one initial attempt plus at most {@code maxAttempts - 1} retries shared across
+ *                         the entire encrypt/decrypt call, including collections and cascaded entities;
+ *                         an entity's first execution does not consume a retry
  * @param backoffDelay     base backoff delay between attempts
- * @param backOffMultiplier multiplier applied to successive backoff delays
+ * @param backOffMultiplier multiplier applied to successive backoff delays across the call
  */
 public record RetryConfiguration(int poolSize, int maxAttempts, Duration backoffDelay, float backOffMultiplier) {
 
