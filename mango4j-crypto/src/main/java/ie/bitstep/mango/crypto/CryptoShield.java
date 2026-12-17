@@ -572,7 +572,7 @@ public class CryptoShield {
 				if (encryptionKeyIdField != null) {
 					encryptionKeyIdField.set(entity, currentCipherGroupEncryptionKey.getId()); // NOSONAR - we set accessible to true on startup
 				}
-			} catch (NonTransientCryptoException e) {
+			} catch (TransientCryptoException | NonTransientCryptoException e) {
 				throw e;
 			} catch (Exception e) {
 				throw new NonTransientCryptoException(String.format("An error occurred trying to create the ciphertext:%s", e.getClass()), e);

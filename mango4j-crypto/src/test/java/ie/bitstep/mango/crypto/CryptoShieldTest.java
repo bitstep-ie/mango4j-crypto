@@ -673,6 +673,61 @@ class CryptoShieldTest {
 	}
 
 	@Test
+	void encryptRetriesTransientFailureFromEncryptionDelegate() throws JsonProcessingException {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		given(mockedObjectMapper.createObjectNode()).willReturn(objectNode);
+		given(mockedObjectMapper.convertValue(TEST_PAN, JsonNode.class)).willReturn(new TextNode(TEST_PAN));
+		given(mockedObjectMapper.convertValue(TEST_USERNAME, JsonNode.class)).willReturn(new TextNode(TEST_USERNAME));
+		given(mockedObjectMapper.convertValue(TEST_ETHNICITY, JsonNode.class)).willReturn(new TextNode(TEST_ETHNICITY));
+		given(mockedObjectMapper.writeValueAsString(objectNode)).willReturn(TEST_MOCK_SOURCE_CIPHERTEXT);
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockEncryptionServiceDelegate.encrypt(TEST_CRYPTO_KEY, TEST_MOCK_SOURCE_CIPHERTEXT))
+				.willThrow(failure).willReturn(TEST_CIPHERTEXT_CONTAINER);
+		given(mockCiphertextFormatter.format(TEST_CIPHERTEXT_CONTAINER)).willReturn(TEST_MOCK_ENCRYPTED_DATA);
+
+		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate),
+				new RetryConfiguration(1, 3, Duration.ZERO, 1));
+		overrideFieldWithMock(cryptoShield, "ciphertextFormatter", mockCiphertextFormatter);
+		try {
+			cryptoShield.encrypt(testEntity);
+
+			assertThat(testEntity.getEncryptedData()).isEqualTo(TEST_MOCK_ENCRYPTED_DATA);
+			assertThat(testEntity.getEncryptionKeyId()).isEqualTo(TEST_CRYPTO_KEY_ID);
+			then(mockEncryptionServiceDelegate).should(times(2)).encrypt(TEST_CRYPTO_KEY, TEST_MOCK_SOURCE_CIPHERTEXT);
+		} finally {
+			cryptoShield.scheduler.shutdownNow();
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void encryptPropagatesDelegateTransientFailureWhenRetriesAreUnavailable(boolean retryEnabled) throws JsonProcessingException {
+		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
+		given(mockedObjectMapper.createObjectNode()).willReturn(objectNode);
+		given(mockedObjectMapper.convertValue(TEST_PAN, JsonNode.class)).willReturn(new TextNode(TEST_PAN));
+		given(mockedObjectMapper.convertValue(TEST_USERNAME, JsonNode.class)).willReturn(new TextNode(TEST_USERNAME));
+		given(mockedObjectMapper.convertValue(TEST_ETHNICITY, JsonNode.class)).willReturn(new TextNode(TEST_ETHNICITY));
+		given(mockedObjectMapper.writeValueAsString(objectNode)).willReturn(TEST_MOCK_SOURCE_CIPHERTEXT);
+		given(mockCryptoKeyProvider.getCurrentEncryptionKey()).willReturn(TEST_CRYPTO_KEY);
+		TransientCryptoException failure = new TransientCryptoException("temporary", new RuntimeException());
+		given(mockEncryptionServiceDelegate.encrypt(TEST_CRYPTO_KEY, TEST_MOCK_SOURCE_CIPHERTEXT)).willThrow(failure);
+		RetryConfiguration retryConfiguration = retryEnabled ? new RetryConfiguration(1, 3, Duration.ZERO, 1) : null;
+		cryptoShield = new CryptoShield(List.of(TestMockHmacEntity.class), mockObjectMapperFactory,
+				mockCryptoKeyProvider, List.of(mockEncryptionServiceDelegate), retryConfiguration);
+		try {
+			assertThatThrownBy(() -> cryptoShield.encrypt(testEntity)).isSameAs(failure);
+			then(mockEncryptionServiceDelegate).should(times(retryEnabled ? 3 : 1))
+					.encrypt(TEST_CRYPTO_KEY, TEST_MOCK_SOURCE_CIPHERTEXT);
+		} finally {
+			if (cryptoShield.scheduler != null) {
+				cryptoShield.scheduler.shutdownNow();
+			}
+		}
+	}
+
+	@Test
 	void encryptWithRetrySuccessOnLastAttempt() throws JsonProcessingException {
 		given(mockObjectMapperFactory.objectMapper()).willReturn(mockedObjectMapper);
 		TransientCryptoException transientCryptoException = new TransientCryptoException("Test Transient Exception", new RuntimeException());
