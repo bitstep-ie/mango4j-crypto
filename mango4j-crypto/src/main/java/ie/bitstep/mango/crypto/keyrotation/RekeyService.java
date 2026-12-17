@@ -50,10 +50,10 @@ public interface RekeyService<T> {
 	 * This method is called by the library to notify the application when certain events happen.
 	 * e.g.
 	 * <p>When the {@link RekeyEvent.Type} is {@link RekeyEvent.Type#REKEY_FINISHED REKEY_FINISHED} then that means that the rekey job
-	 * is has completed for the entity type T and the Cryptokey (that triggered the rekey) {@link RekeyEvent#cryptoKey}</p>
+	 * is has completed for the entity type T and the Cryptokey (that triggered the rekey) {@link RekeyEvent#cryptoKeysThatTriggeredTheRekey}</p>
 	 *
 	 * <p>When the {@link RekeyEvent.Type} is {@link RekeyEvent.Type#PURGE_REDUNDANT_HMACS_ASSOCIATED_WITH_KEY PURGE_REDUNDANT_HMACS_ASSOCIATED_WITH_KEY} then
-	 * that means that the HMAC key (described by {@link RekeyEvent#cryptoKey}) has been marked as deleted for long
+	 * that means that the HMAC key (described by {@link RekeyEvent#cryptoKeysThatTriggeredTheRekey}) has been marked as deleted for long
 	 * enough (after completion of the HMAC rekey job for this entity) that no application instances are using that key
 	 * anymore. And so any old HMACs left from that key can be removed from the system.
 	 *

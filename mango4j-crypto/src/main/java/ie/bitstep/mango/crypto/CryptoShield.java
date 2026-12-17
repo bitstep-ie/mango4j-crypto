@@ -341,9 +341,11 @@ public class CryptoShield {
 	 *
 	 * <p><strong>Failures and interruption:</strong> Only {@link TransientCryptoException}
 	 * consumes the retry budget. Non-transient crypto failures are propagated without retry;
-	 * other exceptions thrown by the command are wrapped in a
-	 * {@link NonTransientCryptoException}. An interrupted wait or inline backoff restores
-	 * the interrupted thread's flag and raises a {@code NonTransientCryptoException}.
+	 * other exceptions from the command or scheduler are wrapped in a
+	 * {@link NonTransientCryptoException} without retry. An {@link Error} thrown inline is allowed to
+	 * propagate to the scheduled task, whose failure is then wrapped when retrieved.
+	 * An interrupted wait or inline backoff restores the interrupted thread's flag and raises a
+	 * {@code NonTransientCryptoException}.
 	 * Interrupting a caller waiting for a scheduled task does not cancel that task, which may
 	 * therefore continue executing.</p>
 	 *
@@ -356,23 +358,7 @@ public class CryptoShield {
 		long backoffDelayInMilliseconds = 0;
 		while (true) {
 			try {
-				if (executingRetryCommand.get()) {
-					// this statement is needed for cascaded entities because the retryableCommand() method is called recursively
-					// for cascaded entities and we don't want to schedule a new task for each cascaded entity because that can cause deadlocks in certain situations
-					// so we just run the command directly in the current (scheduled) thread.
-					TimeUnit.MILLISECONDS.sleep(backoffDelayInMilliseconds);
-					command.run();
-				} else {
-					ScheduledFuture<?> future = scheduler.schedule(() -> {
-						executingRetryCommand.set(true);
-						try {
-							command.run();
-						} finally {
-							executingRetryCommand.remove();
-						}
-					}, backoffDelayInMilliseconds, TimeUnit.MILLISECONDS);
-					future.get();
-				}
+				executeRetryAttempt(command, backoffDelayInMilliseconds);
 				break;
 			} catch (InterruptedException interruptedException) {
 				Thread.currentThread().interrupt();
@@ -382,20 +368,38 @@ public class CryptoShield {
 			} catch (NonTransientCryptoException cause) {
 				throw cause;
 			} catch (ExecutionException ex) {
-				if (ex.getCause() instanceof TransientCryptoException cause) {
-					backoffDelayInMilliseconds = retryBudget.nextDelay(cause);
-				} else if (ex.getCause() instanceof NonTransientCryptoException cause) {
-					throw cause;
-				} else {
-					throw new NonTransientCryptoException("An error occurred during retry attempt", ex.getCause());
-				}
-			} catch (RuntimeException | Error ex) {
-				if (!executingRetryCommand.get()) {
-					throw ex;
-				}
+				backoffDelayInMilliseconds = handleRetryExecutionFailure(ex, retryBudget);
+			} catch (Exception ex) {
 				throw new NonTransientCryptoException("An error occurred during retry attempt", ex);
 			}
 		}
+	}
+
+	private void executeRetryAttempt(Runnable command, long delayInMilliseconds) throws InterruptedException, ExecutionException {
+		if (Boolean.TRUE.equals(executingRetryCommand.get())) {
+			TimeUnit.MILLISECONDS.sleep(delayInMilliseconds);
+			command.run();
+		} else {
+			ScheduledFuture<?> future = scheduler.schedule(() -> {
+				executingRetryCommand.set(true);
+				try {
+					command.run();
+				} finally {
+					executingRetryCommand.remove();
+				}
+			}, delayInMilliseconds, TimeUnit.MILLISECONDS);
+			future.get();
+		}
+	}
+
+	private long handleRetryExecutionFailure(ExecutionException exception, RetryBudget retryBudget) {
+		if (exception.getCause() instanceof TransientCryptoException cause) {
+			return retryBudget.nextDelay(cause);
+		}
+		if (exception.getCause() instanceof NonTransientCryptoException cause) {
+			throw cause;
+		}
+		throw new NonTransientCryptoException("An error occurred during retry attempt", exception.getCause());
 	}
 
 	private final class RetryBudget {
