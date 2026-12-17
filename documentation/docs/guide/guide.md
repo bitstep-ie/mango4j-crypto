@@ -290,7 +290,9 @@ KEY_ON or KEY_OFF this RekeyScheduler will trigger the rekeying process the next
 `withRekeyCheckInterval()` as above).
 
 The scheduler ignores keys whose `keyStartTime` is in the future when selecting rekey tasks, target keys and keys for
-cleanup. A key becomes eligible when its start time is reached; the configured key cache period must also have elapsed.
+cleanup. The configured key cache period must have elapsed since the later of the key's creation and start times
+(or creation time alone if no start time is set). The scheduler checks the newest encryption key in each affected
+selector group and all active HMAC keys, and permits rekeying at the exact end of that period.
 For single-HMAC rekeys, the scheduler's selected tenant key is used directly rather than resolving the current key from
 the background thread's provider context. Null single-HMAC source fields have their HMAC values cleared; empty strings
 are passed to the HMAC delegate. The selected key ID is still written so the record can be recognised as processed.
