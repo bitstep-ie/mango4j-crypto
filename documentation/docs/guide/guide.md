@@ -279,6 +279,10 @@ public RekeyScheduler rekeyScheduler(CryptoShield cryptoShield,
 }
 ```
 
+`RekeyScheduler` implements `AutoCloseable`. Call `close()` when the application no longer needs it to stop future
+scheduled runs and release its executor. A run already in progress is allowed to finish, and `close()` does not wait
+for it. Spring calls `close()` automatically when the bean is destroyed.
+
 The above is a once off config. Once done, it allows the application to perform rekey jobs with no extra code and
 without
 restarting the application. In order to make this periodic RekeyScheduler start rekeying entities you need to make use

@@ -50,16 +50,26 @@ import static java.util.stream.Collectors.toMap;
  * and refactoring. If you can read this message, be wary of using in production code.
  */
 @SuppressWarnings("unused")
-public class RekeyScheduler {
+public class RekeyScheduler implements AutoCloseable {
 	private static final String[] ORDINAL_SUFFIXES = new String[]{"th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th"};
 
 	private final System.Logger logger = System.getLogger(RekeyScheduler.class.getName());
 	private final RekeySchedulerConfig rekeySchedulerConfig;
+	private final ScheduledExecutorService scheduler;
 
 	public RekeyScheduler(RekeySchedulerConfig rekeySchedulerConfig) {
 		this.rekeySchedulerConfig = rekeySchedulerConfig;
-		ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+		scheduler = Executors.newScheduledThreadPool(1);
 		scheduler.scheduleAtFixedRate(this::rekeyTenants, this.rekeySchedulerConfig.getInitialDelay(), this.rekeySchedulerConfig.getRekeyCheckInterval(), this.rekeySchedulerConfig.getRekeyTimeUnits());
+	}
+
+	/**
+	 * Stops future scheduled rekey runs. A run already in progress is allowed to finish;
+	 * this method does not wait for it. Calling this method more than once is safe.
+	 */
+	@Override
+	public void close() {
+		scheduler.shutdown();
 	}
 
 	private void rekeyTenants() {
@@ -285,8 +295,7 @@ public class RekeyScheduler {
 			type = field.getType().getComponentType();
 		}
 		if (!(type instanceof Class<?> childType) || childType == Object.class || childType.isInterface()
-				|| Modifier.isAbstract(childType.getModifiers()) || childType.isArray()
-				|| Collection.class.isAssignableFrom(childType) || childType.isPrimitive()) {
+				|| Modifier.isAbstract(childType.getModifiers()) || Collection.class.isAssignableFrom(childType)) {
 			throw unsupportedCascadeType(field);
 		}
 		return childType;

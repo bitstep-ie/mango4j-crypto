@@ -34,9 +34,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static ie.bitstep.mango.crypto.core.domain.CryptoKey.RekeyMode.KEY_OFF;
@@ -61,6 +63,52 @@ import static org.mockito.Mockito.when;
 
 class RekeySchedulerTest {
 	private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+
+	@Test
+	void closeStopsFutureRunsAndAllowsCurrentRunToFinish() throws InterruptedException {
+		ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+		RekeySchedulerConfig config = mock(RekeySchedulerConfig.class);
+		CryptoShield shield = mock(CryptoShield.class);
+		CryptoKeyProvider provider = mock(CryptoKeyProvider.class);
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch finish = new CountDownLatch(1);
+		AtomicBoolean interrupted = new AtomicBoolean();
+		when(config.getRekeyCheckInterval()).thenReturn(1);
+		when(config.getRekeyTimeUnits()).thenReturn(TimeUnit.DAYS);
+		when(config.getCryptoShield()).thenReturn(shield);
+		when(shield.getCryptoKeyProvider()).thenReturn(provider);
+		when(provider.getAllCryptoKeys()).thenAnswer(invocation -> {
+			started.countDown();
+			try {
+				finish.await();
+			} catch (InterruptedException e) {
+				interrupted.set(true);
+				Thread.currentThread().interrupt();
+				throw e;
+			}
+			return List.of();
+		});
+		try {
+			RekeyScheduler scheduler;
+			try (MockedStatic<Executors> executors = mockStatic(Executors.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+				executors.when(() -> Executors.newScheduledThreadPool(1)).thenReturn(executor);
+				scheduler = new RekeyScheduler(config);
+			}
+			assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+			scheduler.close();
+			scheduler.close();
+
+			assertThat(executor.isShutdown()).isTrue();
+			assertThat(executor.isTerminated()).isFalse();
+			finish.countDown();
+			assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(interrupted).isFalse();
+			verify(provider, times(1)).getAllCryptoKeys();
+		} finally {
+			finish.countDown();
+			executor.shutdownNow();
+		}
+	}
 
 	@Test
 	void futureKeyOnDoesNotStartRekeyOrCleanup() {
