@@ -3,7 +3,11 @@ package ie.bitstep.mango.crypto.keyrotation;
 import ie.bitstep.mango.crypto.AnnotatedEntityManager;
 import ie.bitstep.mango.crypto.CipherGroup;
 import ie.bitstep.mango.crypto.CryptoShield;
+import ie.bitstep.mango.crypto.HmacStrategyHelper;
 import ie.bitstep.mango.crypto.RekeyCryptoShield;
+import ie.bitstep.mango.crypto.annotations.CascadeEncrypt;
+import ie.bitstep.mango.crypto.annotations.Encrypt;
+import ie.bitstep.mango.crypto.annotations.EncryptedData;
 import ie.bitstep.mango.crypto.core.domain.CryptoKey;
 import ie.bitstep.mango.crypto.core.domain.CryptoKeyUsage;
 import ie.bitstep.mango.crypto.core.exceptions.NonTransientCryptoException;
@@ -29,9 +33,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static ie.bitstep.mango.crypto.core.domain.CryptoKey.RekeyMode.KEY_OFF;
@@ -56,6 +63,52 @@ import static org.mockito.Mockito.when;
 
 class RekeySchedulerTest {
 	private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+
+	@Test
+	void closeStopsFutureRunsAndAllowsCurrentRunToFinish() throws InterruptedException {
+		ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+		RekeySchedulerConfig config = mock(RekeySchedulerConfig.class);
+		CryptoShield shield = mock(CryptoShield.class);
+		CryptoKeyProvider provider = mock(CryptoKeyProvider.class);
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch finish = new CountDownLatch(1);
+		AtomicBoolean interrupted = new AtomicBoolean();
+		when(config.getRekeyCheckInterval()).thenReturn(1);
+		when(config.getRekeyTimeUnits()).thenReturn(TimeUnit.DAYS);
+		when(config.getCryptoShield()).thenReturn(shield);
+		when(shield.getCryptoKeyProvider()).thenReturn(provider);
+		when(provider.getAllCryptoKeys()).thenAnswer(invocation -> {
+			started.countDown();
+			try {
+				finish.await();
+			} catch (InterruptedException e) {
+				interrupted.set(true);
+				Thread.currentThread().interrupt();
+				throw e;
+			}
+			return List.of();
+		});
+		try {
+			RekeyScheduler scheduler;
+			try (MockedStatic<Executors> executors = mockStatic(Executors.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+				executors.when(() -> Executors.newScheduledThreadPool(1)).thenReturn(executor);
+				scheduler = new RekeyScheduler(config);
+			}
+			assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+			scheduler.close();
+			scheduler.close();
+
+			assertThat(executor.isShutdown()).isTrue();
+			assertThat(executor.isTerminated()).isFalse();
+			finish.countDown();
+			assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(interrupted).isFalse();
+			verify(provider, times(1)).getAllCryptoKeys();
+		} finally {
+			finish.countDown();
+			executor.shutdownNow();
+		}
+	}
 
 	@Test
 	void futureKeyOnDoesNotStartRekeyOrCleanup() {
@@ -567,6 +620,172 @@ class RekeySchedulerTest {
 	}
 
 	@Test
+	void nestedCascadeOnlyKeyOnRekeysAndChecksChildKeyUsage() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("cascadeEncryptedEntity")));
+		when(harness.manager.getFieldsToCascadeEncrypt(NoCipherGroupEntity.class))
+				.thenReturn(List.of(NoCipherGroupEntity.class.getDeclaredField("children")));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+		when(harness.manager.getRegisteredEntityClasses())
+				.thenReturn(Set.of(TestEntity.class, NoCipherGroupEntity.class, CascadeChild.class));
+		TestEntity entity = new TestEntity();
+		doReturn(List.of(entity), List.of()).when(harness.service).findRecordsNotUsingCryptoKey(target);
+
+		try (MockedConstruction<RekeyCryptoShield> construction = mockConstruction(RekeyCryptoShield.class)) {
+			harness.run();
+			assertThat(construction.constructed()).hasSize(1);
+			verify(construction.constructed().get(0)).decrypt(entity);
+			verify(construction.constructed().get(0)).encrypt(entity);
+		}
+		verify(harness.service).save(List.of(entity));
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void arrayCascadeRekeysChildSelector() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("children")));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(CascadeChild.class));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+
+		harness.run();
+
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void repeatedCascadeTypeIsVisitedOnceAndStillRekeyed() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("children"),
+						TestEntity.class.getDeclaredField("anotherChild")));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(CascadeChild.class));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+
+		harness.run();
+
+		verify(harness.manager).getCipherGroups(CascadeChild.class);
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void cascadeKeyOffRetainsKeyIfParentStillUsesIt() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), KEY_OFF, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), null, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("cascadeEncryptedEntity")));
+		when(harness.manager.getFieldsToCascadeEncrypt(NoCipherGroupEntity.class))
+				.thenReturn(List.of(NoCipherGroupEntity.class.getDeclaredField("children")));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+		when(harness.manager.getRegisteredEntityClasses())
+				.thenReturn(Set.of(TestEntity.class, NoCipherGroupEntity.class, CascadeChild.class));
+		doReturn(List.of(), List.of(new TestEntity())).when(harness.service).findRecordsUsingCryptoKey(old);
+
+		harness.run();
+
+		verify(harness.service, times(2)).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager, never()).markKeyForDeletion(old);
+	}
+
+	@Test
+	void cleanupChecksCascadeServiceEvenWhenAnotherServiceUsesSelectorDirectly() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		harness.cipherGroups("child");
+		RekeyService<OtherCipherGroupEntity> cascadeService = mock(RekeyService.class);
+		when(cascadeService.getEntityType()).thenReturn(OtherCipherGroupEntity.class);
+		harness.services.add(cascadeService);
+		when(harness.manager.getFieldsToCascadeEncrypt(OtherCipherGroupEntity.class))
+				.thenReturn(List.of(OtherCipherGroupEntity.class.getDeclaredField("child")));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(CascadeChild.class));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+		when(cascadeService.findRecordsUsingCryptoKey(old)).thenReturn(List.of(new OtherCipherGroupEntity()));
+
+		harness.run();
+
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(cascadeService).findRecordsNotUsingCryptoKey(target);
+		verify(cascadeService).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager, never()).markKeyForDeletion(old);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"children", "rawChildren", "boundedChildren", "unregistered", "unknown", "interfaceChild",
+			"abstractChild", "multiParameterChildren", "nestedCollections", "nestedArrays", "primitive", "primitiveArray"})
+	void ambiguousCascadePreventsAnyEncryptionRekeyAndCleanup(String fieldName) throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "root");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "root");
+		Harness harness = new Harness(List.of(old, target));
+		harness.cipherGroups("root");
+		RekeyService<AmbiguousEntity> ambiguous = mock(RekeyService.class);
+		when(ambiguous.getEntityType()).thenReturn(AmbiguousEntity.class);
+		harness.services.add(ambiguous);
+		when(harness.manager.getFieldsToCascadeEncrypt(AmbiguousEntity.class))
+				.thenReturn(List.of(AmbiguousEntity.class.getDeclaredField(fieldName)));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(TestEntity.class, AmbiguousEntity.class));
+
+		harness.run();
+
+		verify(harness.service, never()).findRecordsNotUsingCryptoKey(any());
+		verifyNoInteractions(harness.keyManager);
+	}
+
+	@Test
+	void registeredCascadeSubtypeSelectorsAreIncluded() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "subtype");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "subtype");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("cascadeEncryptedEntity")));
+		when(harness.manager.getCipherGroups(CascadeSubtype.class))
+				.thenReturn(List.of(new CipherGroup("subtype", "subtype", List.of(), null, null)));
+		when(harness.manager.getRegisteredEntityClasses())
+				.thenReturn(Set.of(TestEntity.class, NoCipherGroupEntity.class, CascadeSubtype.class));
+
+		harness.run();
+
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void registeredCollectionCascadeUsesRealEntityMetadata() {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		AnnotatedEntityManager realManager = new AnnotatedEntityManager(
+				List.of(RealCascadeParent.class, RealCascadeChild.class), mock(HmacStrategyHelper.class));
+		when(harness.config.getCryptoShield().getAnnotatedEntityManager()).thenReturn(realManager);
+		when(harness.service.getEntityType()).thenAnswer(invocation -> RealCascadeParent.class);
+
+		harness.run();
+
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
 	void cleanupSkipsEntitiesWithoutCipherGroupsAndNonMatchingSelectors() {
 		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "selector");
 		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "selector");
@@ -966,11 +1185,56 @@ class RekeySchedulerTest {
 
 	private static class TestEntity {
 		private NoCipherGroupEntity cascadeEncryptedEntity;
+		private CascadeChild[] children;
+		private CascadeChild anotherChild;
 	}
 
 	private static class NoCipherGroupEntity {
+		private List<CascadeChild> children;
+	}
+
+	private static class CascadeChild {
+	}
+
+	private static class CascadeSubtype extends NoCipherGroupEntity {
+	}
+
+	private static class AmbiguousEntity {
+		private List<?> children;
+		@SuppressWarnings("rawtypes")
+		private List rawChildren;
+		private List<? extends CascadeChild> boundedChildren;
+		private CascadeChild unregistered;
+		private Object unknown;
+		private Runnable interfaceChild;
+		private AbstractChild abstractChild;
+		private TwoParameterList<CascadeChild, String> multiParameterChildren;
+		@SuppressWarnings("rawtypes")
+		private List<ArrayList> nestedCollections;
+		private List<CascadeChild[]> nestedArrays;
+		private int primitive;
+		private int[] primitiveArray;
+	}
+
+	private static class TwoParameterList<T, U> extends ArrayList<T> {
+	}
+
+	private abstract static class AbstractChild {
+	}
+
+	private static class RealCascadeParent {
+		@CascadeEncrypt
+		private List<RealCascadeChild> children;
+	}
+
+	private static class RealCascadeChild {
+		@Encrypt
+		private transient String value;
+		@EncryptedData(keySelector = "child")
+		private String encryptedData;
 	}
 
 	private static class OtherCipherGroupEntity {
+		private CascadeChild child;
 	}
 }

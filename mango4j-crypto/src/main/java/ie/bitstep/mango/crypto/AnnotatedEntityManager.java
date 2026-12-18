@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import static java.lang.System.Logger.Level.ERROR;
 import static java.lang.System.Logger.Level.INFO;
@@ -45,6 +46,7 @@ public class AnnotatedEntityManager {
 	private final Map<Class<?>, List<Field>> sourceFieldsToCascadeEncrypt = new HashMap<>();
 
 	private final Map<Class<?>, List<CipherGroup>> cipherGroups = new HashMap<>();
+	private final Set<Class<?>> registeredEntityClasses;
 
 	/**
 	 * Applications must call this method for all entity classes they have which contain the encryption annotations
@@ -58,6 +60,7 @@ public class AnnotatedEntityManager {
 		if (annotatedEntityClasses == null || annotatedEntityClasses.isEmpty() || annotatedEntityClasses.stream().anyMatch(Objects::isNull)) {
 			throw new NullPointerException("Constructor parameters cannot be null");
 		}
+		registeredEntityClasses = Set.copyOf(annotatedEntityClasses);
 		annotatedEntityClasses.forEach(annotatedEntityClass -> {
 			registerCipherGroups(annotatedEntityClass);
 			registerHmacStrategy(annotatedEntityClass, hmacStrategyHelper);
@@ -326,6 +329,15 @@ public class AnnotatedEntityManager {
 	 */
 	public List<CipherGroup> getCipherGroups(Class<?> annotatedEntityClass) {
 		return cipherGroups.getOrDefault(annotatedEntityClass, emptyList());
+	}
+
+	/**
+	 * Returns the entity classes registered for cryptographic processing.
+	 *
+	 * @return an immutable set of registered entity classes
+	 */
+	public Set<Class<?>> getRegisteredEntityClasses() {
+		return registeredEntityClasses;
 	}
 
 	/**

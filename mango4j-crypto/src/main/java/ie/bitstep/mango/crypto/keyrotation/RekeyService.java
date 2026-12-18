@@ -20,6 +20,8 @@ public interface RekeyService<T> {
 	 *                  should return any records that were encrypted with some other key(s). If it's a
 	 *                  {@link ie.bitstep.mango.crypto.core.domain.CryptoKeyUsage#HMAC} key then the application should
 	 *                  return any records that have HMACs that were generated with other key(s) except this one.
+	 *                  For encryption, implementations must also consider all matching cipher groups in cascaded
+	 *                  child objects and return the owning root records when any such child needs rekeying.
 	 * @return a list of records that are not using this key. Do not return all records in your table, just return a
 	 * batch of them to avoid overloading the database. This method is called over and over by the rekey job until an empty list is returned.
 	 */
@@ -34,6 +36,8 @@ public interface RekeyService<T> {
 	 *                  should return any records that were encrypted with this key. If it's a
 	 *                  {@link ie.bitstep.mango.crypto.core.domain.CryptoKeyUsage#HMAC} key then the application should
 	 *                  return any records that have HMACs that were generated with this key but <b><i>not</i></b> the current HMAC key.
+	 *                  For encryption, implementations must include root records whose cascaded children use this key;
+	 *                  the scheduler also uses this method to determine whether an old key can safely be deleted.
 	 * @return a list of records that are not using this key. Do not return all records in your table, just return a
 	 * batch of them to avoid overloading the database. This method is called over and over by the rekey job until an empty list is returned.
 	 */

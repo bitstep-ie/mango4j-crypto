@@ -1,5 +1,6 @@
 package ie.bitstep.mango.crypto.keyrotation;
 
+import ie.bitstep.mango.crypto.AnnotatedEntityManager;
 import ie.bitstep.mango.crypto.CipherGroup;
 import ie.bitstep.mango.crypto.RekeyCryptoShield;
 import ie.bitstep.mango.crypto.core.domain.CryptoKey;
@@ -11,9 +12,14 @@ import ie.bitstep.mango.crypto.hmac.ListHmacFieldStrategy;
 import ie.bitstep.mango.crypto.hmac.SingleHmacFieldStrategy;
 import ie.bitstep.mango.crypto.keyrotation.exceptions.TooManyFailuresException;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,16 +50,26 @@ import static java.util.stream.Collectors.toMap;
  * and refactoring. If you can read this message, be wary of using in production code.
  */
 @SuppressWarnings("unused")
-public class RekeyScheduler {
+public class RekeyScheduler implements AutoCloseable {
 	private static final String[] ORDINAL_SUFFIXES = new String[]{"th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th"};
 
 	private final System.Logger logger = System.getLogger(RekeyScheduler.class.getName());
 	private final RekeySchedulerConfig rekeySchedulerConfig;
+	private final ScheduledExecutorService scheduler;
 
 	public RekeyScheduler(RekeySchedulerConfig rekeySchedulerConfig) {
 		this.rekeySchedulerConfig = rekeySchedulerConfig;
-		ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+		scheduler = Executors.newScheduledThreadPool(1);
 		scheduler.scheduleAtFixedRate(this::rekeyTenants, this.rekeySchedulerConfig.getInitialDelay(), this.rekeySchedulerConfig.getRekeyCheckInterval(), this.rekeySchedulerConfig.getRekeyTimeUnits());
+	}
+
+	/**
+	 * Stops future scheduled rekey runs. A run already in progress is allowed to finish;
+	 * this method does not wait for it. Calling this method more than once is safe.
+	 */
+	@Override
+	public void close() {
+		scheduler.shutdown();
 	}
 
 	private void rekeyTenants() {
@@ -130,18 +146,20 @@ public class RekeyScheduler {
 	private void reEncrypt(String tenantId, List<CryptoKey> tenantEncryptionKeysSortedByDateDescending, ProgressTracker totalProgressForThisTenant) {
 		logger.log(TRACE, "Beginning re-encrypt{0}", tenantLogString(tenantId));
 		Map<String, List<CryptoKey>> tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending = getEncryptionKeysGroupedByKeySelectorSortedByDateDescending(tenantId, tenantEncryptionKeysSortedByDateDescending);
+		Map<RekeyService<?>, Set<String>> selectorsByService = new HashMap<>();
+		for (RekeyService<?> rekeyService : rekeySchedulerConfig.getRekeyServices()) {
+			selectorsByService.put(rekeyService, encryptionSelectors(rekeyService.getEntityType()));
+		}
 		Set<String> keySelectorsUsedInRekeyEntities = new HashSet<>();
 		for (RekeyService<?> rekeyService : rekeySchedulerConfig.getRekeyServices()) {
 			List<RekeyServiceTaskHolder> rekeyServiceTaskHolders = new ArrayList<>();
-			if (rekeySchedulerConfig.getCryptoShield().getAnnotatedEntityManager().getCipherGroups(rekeyService.getEntityType()).isEmpty()
-			&& rekeySchedulerConfig.getCryptoShield().getAnnotatedEntityManager().getFieldsToCascadeEncrypt(rekeyService.getEntityType()).isEmpty()) {
+			Set<String> keySelectorsUsedInEntity = selectorsByService.get(rekeyService);
+			if (keySelectorsUsedInEntity.isEmpty()) {
 				logger.log(DEBUG, "Entity {0} does not have encrypted fields, so nothing to rekey for it", rekeyService.getEntityType().getSimpleName());
 				continue;
 			}
 
 			tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending.forEach((keySelector, tenantsCryptoKeysForThisSelectorSortedByDateDescending) -> {
-				List<String> keySelectorsUsedInEntity = rekeySchedulerConfig.getCryptoShield().getAnnotatedEntityManager().getCipherGroups(rekeyService.getEntityType()).stream().map(CipherGroup::keySelector).toList();
-				// TODO: We should probably also check the fields to cascade encrypt here too, but for now just check the cipher groups since that's the main use case.
 				if (!keySelectorsUsedInEntity.contains(keySelector)) {
 					logger.log(TRACE, "Entity {0} does not have a cipher group using key selector {1}, so no RekeyServiceTaskHolder created for this combination", rekeyService.getEntityType().getSimpleName(), keySelector);
 					return;
@@ -187,10 +205,11 @@ public class RekeyScheduler {
 		// only cleanup keys that are actually used in rekey entities, otherwise we could end up deleting keys that are still in use by other entities
 		cleanupRedundantKeys(tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending.entrySet().stream()
 				.filter(entry -> keySelectorsUsedInRekeyEntities.contains(entry.getKey()))
-				.collect(toMap(Map.Entry::getKey, Map.Entry::getValue)));
+				.collect(toMap(Map.Entry::getKey, Map.Entry::getValue)), selectorsByService);
 	}
 
-	private void cleanupRedundantKeys(Map<String, List<CryptoKey>> tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending) {
+	private void cleanupRedundantKeys(Map<String, List<CryptoKey>> tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending,
+									  Map<RekeyService<?>, Set<String>> selectorsByService) {
 		for (Map.Entry<String, List<CryptoKey>> entry : tenantEncryptionKeysGroupedByKeySelectorSortedByDateDescending.entrySet()) {
 			String keySelector = entry.getKey();
 			List<CryptoKey> keys = entry.getValue();
@@ -202,7 +221,7 @@ public class RekeyScheduler {
 				if (count == 0 && key.getRekeyMode() == KEY_ON) {
 					shouldDeleteAllNonLatestKeys = true;
 				} else if (shouldDeleteAllNonLatestKeys || (count > 0 && key.getRekeyMode() == KEY_OFF)) {
-					if (key.getUsage() == CryptoKeyUsage.HMAC || isEncryptionKeyUnusedByConfiguredEntities(keySelector, key)) {
+					if (key.getUsage() == CryptoKeyUsage.HMAC || isEncryptionKeyUnusedByConfiguredEntities(keySelector, key, selectorsByService)) {
 						logger.log(DEBUG, "No configured entity is using this deprecated encryption key; marking it for deletion: {0}", key);
 						removeKey(key);
 					} else {
@@ -213,22 +232,13 @@ public class RekeyScheduler {
 		}
 	}
 
-	private boolean isEncryptionKeyUnusedByConfiguredEntities(String keySelector, CryptoKey key) {
+	private boolean isEncryptionKeyUnusedByConfiguredEntities(String keySelector, CryptoKey key,
+															 Map<RekeyService<?>, Set<String>> selectorsByService) {
 		boolean foundApplicableRekeyService = false;
 
 		for (RekeyService<?> rekeyService : rekeySchedulerConfig.getRekeyServices()) {
 			Class<?> entityType = rekeyService.getEntityType();
-			if (rekeySchedulerConfig.getCryptoShield().getAnnotatedEntityManager().getCipherGroups(entityType).isEmpty()) {
-				continue;
-			}
-
-			boolean entityUsesSelector = rekeySchedulerConfig.getCryptoShield()
-					.getAnnotatedEntityManager()
-					.getCipherGroups(entityType)
-					.stream()
-					.map(CipherGroup::keySelector)
-					.anyMatch(keySelector::equals);
-			if (!entityUsesSelector) {
+			if (!selectorsByService.get(rekeyService).contains(keySelector)) {
 				continue;
 			}
 
@@ -246,6 +256,54 @@ public class RekeyScheduler {
 		}
 
 		return foundApplicableRekeyService;
+	}
+
+	private Set<String> encryptionSelectors(Class<?> entityType) {
+		AnnotatedEntityManager manager = rekeySchedulerConfig.getCryptoShield().getAnnotatedEntityManager();
+		Set<String> selectors = new HashSet<>();
+		collectEncryptionSelectors(entityType, manager, new HashSet<>(), selectors);
+		return selectors;
+	}
+
+	private void collectEncryptionSelectors(Class<?> entityType, AnnotatedEntityManager manager,
+											Set<Class<?>> visited, Set<String> selectors) {
+		if (!visited.add(entityType)) {
+			return;
+		}
+		manager.getCipherGroups(entityType).stream().map(CipherGroup::keySelector).forEach(selectors::add);
+		for (Field field : manager.getFieldsToCascadeEncrypt(entityType)) {
+			Class<?> childType = cascadeElementType(field);
+			Set<Class<?>> registered = manager.getRegisteredEntityClasses();
+			if (!registered.contains(childType)) {
+				throw new RekeySkipException("Cannot safely rekey cascade field " + field
+						+ ": its declared entity type must be registered with CryptoShield");
+			}
+			registered.stream().filter(childType::isAssignableFrom)
+					.forEach(type -> collectEncryptionSelectors(type, manager, visited, selectors));
+		}
+	}
+
+	private Class<?> cascadeElementType(Field field) {
+		Type type = field.getGenericType();
+		if (Collection.class.isAssignableFrom(field.getType())) {
+			if (!(type instanceof ParameterizedType parameterized)
+					|| parameterized.getActualTypeArguments().length != 1) {
+				throw unsupportedCascadeType(field);
+			}
+			type = parameterized.getActualTypeArguments()[0];
+		} else if (field.getType().isArray()) {
+			type = field.getType().getComponentType();
+		}
+		if (!(type instanceof Class<?> childType) || childType == Object.class || childType.isInterface()
+				|| Modifier.isAbstract(childType.getModifiers()) || Collection.class.isAssignableFrom(childType)) {
+			throw unsupportedCascadeType(field);
+		}
+		return childType;
+	}
+
+	private RekeySkipException unsupportedCascadeType(Field field) {
+		return new RekeySkipException("Cannot safely rekey cascade field " + field
+				+ ": its concrete entity type cannot be determined");
 	}
 
 	private Map<String, List<CryptoKey>> getEncryptionKeysGroupedByKeySelectorSortedByDateDescending(String tenantId, List<CryptoKey> tenantEncryptionKeysSortedByDateDescending) {
@@ -331,7 +389,7 @@ public class RekeyScheduler {
 		}
 		logger.log(INFO, "Full HMAC re-key of all records{0} has been completed. Total of {1} records rekeyed by this job", tenantLogString(tenantId), totalProgressForThisTenant.getNumberOfRecordsProcessed());
 		// TODO: Eventually support cipher groups for HMACs also but for now, just cleanup the HMAC keys for the default Ciphergroup (which would have an empty string as its keySelector)
-		cleanupRedundantKeys(Map.of("", tenantHmacKeysSortedByDateDescending));
+		cleanupRedundantKeys(Map.of("", tenantHmacKeysSortedByDateDescending), Map.of());
 	}
 
 	private void validateHmacKeys(String tenantId, List<CryptoKey> tenantHmacKeysSortedByDateDescending) {

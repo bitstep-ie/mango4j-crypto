@@ -279,6 +279,10 @@ public RekeyScheduler rekeyScheduler(CryptoShield cryptoShield,
 }
 ```
 
+`RekeyScheduler` implements `AutoCloseable`. Call `close()` when the application no longer needs it to stop future
+scheduled runs and release its executor. A run already in progress is allowed to finish, and `close()` does not wait
+for it. Spring calls `close()` automatically when the bean is destroyed.
+
 The above is a once off config. Once done, it allows the application to perform rekey jobs with no extra code and
 without
 restarting the application. In order to make this periodic RekeyScheduler start rekeying entities you need to make use
@@ -293,6 +297,13 @@ The scheduler ignores keys whose `keyStartTime` is in the future when selecting 
 cleanup. The configured key cache period must have elapsed since the later of the key's creation and start times
 (or creation time alone if no start time is set). The scheduler checks the newest encryption key in each affected
 selector group and all active HMAC keys, and permits rekeying at the exact end of that period.
+For encryption rekeys, the scheduler also discovers cipher groups in nested `@CascadeEncrypt` fields and registered
+subtypes. Each `RekeyService` must find root records based on matching keys in those children as well as in the root;
+its `findRecordsUsingCryptoKey` method is also used to decide whether an old key can be deleted. Register every
+cascaded entity type with `CryptoShield`. Cascade fields must declare a concrete entity type, or a collection with
+one concrete entity element type; raw collections, wildcards, type variables, interfaces and abstract types cannot
+be resolved safely. If a cascade declaration cannot be resolved, the scheduler logs the field and skips encryption
+rekeying and encryption key cleanup for that tenant rather than risk missing records or deleting a key still in use.
 For single-HMAC rekeys, the scheduler's selected tenant key is used directly rather than resolving the current key from
 the background thread's provider context. Null single-HMAC source fields have their HMAC values cleared; empty strings
 are passed to the HMAC delegate. The selected key ID is still written so the record can be recognised as processed.
