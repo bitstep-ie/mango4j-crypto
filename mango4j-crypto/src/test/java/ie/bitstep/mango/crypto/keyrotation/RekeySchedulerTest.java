@@ -599,6 +599,43 @@ class RekeySchedulerTest {
 	}
 
 	@Test
+	void arrayCascadeRekeysChildSelector() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("children")));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(CascadeChild.class));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+
+		harness.run();
+
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.service).findRecordsUsingCryptoKey(old);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
+	void repeatedCascadeTypeIsVisitedOnceAndStillRekeyed() throws NoSuchFieldException {
+		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "child");
+		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "child");
+		Harness harness = new Harness(List.of(old, target));
+		when(harness.manager.getFieldsToCascadeEncrypt(TestEntity.class))
+				.thenReturn(List.of(TestEntity.class.getDeclaredField("children"),
+						TestEntity.class.getDeclaredField("anotherChild")));
+		when(harness.manager.getRegisteredEntityClasses()).thenReturn(Set.of(CascadeChild.class));
+		when(harness.manager.getCipherGroups(CascadeChild.class))
+				.thenReturn(List.of(new CipherGroup("child", "child", List.of(), null, null)));
+
+		harness.run();
+
+		verify(harness.manager).getCipherGroups(CascadeChild.class);
+		verify(harness.service).findRecordsNotUsingCryptoKey(target);
+		verify(harness.keyManager).markKeyForDeletion(old);
+	}
+
+	@Test
 	void cascadeKeyOffRetainsKeyIfParentStillUsesIt() throws NoSuchFieldException {
 		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), KEY_OFF, "child");
 		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), null, "child");
@@ -644,7 +681,8 @@ class RekeySchedulerTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"children", "rawChildren", "boundedChildren", "unregistered", "unknown", "interfaceChild", "abstractChild"})
+	@ValueSource(strings = {"children", "rawChildren", "boundedChildren", "unregistered", "unknown", "interfaceChild",
+			"abstractChild", "multiParameterChildren", "nestedCollections", "nestedArrays", "primitive", "primitiveArray"})
 	void ambiguousCascadePreventsAnyEncryptionRekeyAndCleanup(String fieldName) throws NoSuchFieldException {
 		CryptoKey old = encryptionKey("old", NOW.minusSeconds(30), null, "root");
 		CryptoKey target = encryptionKey("target", NOW.minusSeconds(20), KEY_ON, "root");
@@ -1099,6 +1137,8 @@ class RekeySchedulerTest {
 
 	private static class TestEntity {
 		private NoCipherGroupEntity cascadeEncryptedEntity;
+		private CascadeChild[] children;
+		private CascadeChild anotherChild;
 	}
 
 	private static class NoCipherGroupEntity {
@@ -1120,6 +1160,15 @@ class RekeySchedulerTest {
 		private Object unknown;
 		private Runnable interfaceChild;
 		private AbstractChild abstractChild;
+		private TwoParameterList<CascadeChild, String> multiParameterChildren;
+		@SuppressWarnings("rawtypes")
+		private List<ArrayList> nestedCollections;
+		private List<CascadeChild[]> nestedArrays;
+		private int primitive;
+		private int[] primitiveArray;
+	}
+
+	private static class TwoParameterList<T, U> extends ArrayList<T> {
 	}
 
 	private abstract static class AbstractChild {
